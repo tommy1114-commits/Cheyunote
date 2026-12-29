@@ -563,7 +563,9 @@ function restore(forward) {
 const LASSO = 4, outline = $("#lasso path");
 let selected = null;
 function clearLasso() {
+  closePalette();
   selected = null;
+  if (tool === LASSO) updateColorButton();
   outline.removeAttribute("d");
   outline.removeAttribute("transform");
   const hint = $("#lassoHint");
@@ -602,7 +604,22 @@ function selectInk(pts, moved = null) {
   }
   selected = { pts, path, items, left, top, right, bottom };
   outline.setAttribute("d", d);
-  $("#lassoHint").textContent = "圈內拖移，點外取消";
+  $("#lassoHint").textContent = "點色盤改色，圈內拖移";
+  updateColorButton();
+}
+function editSelection(change, pts = selected.pts) {
+  remember(lines());
+  const edited = [];
+  current.pages[page] = lines().map((s) => {
+    if (!selected.items.has(s)) return s;
+    const copy = change(s);
+    edited.push(copy);
+    return copy;
+  });
+  save();
+  updateHistory();
+  selectInk(pts, edited);
+  paint();
 }
 function trackLasso(e) {
   const r = ink.getBoundingClientRect(), k = 800 / r.width;
@@ -646,19 +663,11 @@ function finishLasso(e) {
   if (!stroke.origin) return selectInk(stroke.pts);
   const { dx, dy } = stroke;
   if (dx || dy) {
-    remember(lines());
-    const moved = [];
-    current.pages[page] = lines().map((s) => {
-      if (!selected.items.has(s)) return s;
-      const copy = { ...s, pts: offsetPoints(s.pts, dx, dy) };
-      moved.push(copy);
-      return copy;
-    });
-    save();
-    updateHistory();
-    selectInk(offsetPoints(selected.pts, dx, dy), moved);
-  }
-  paint();
+    editSelection(
+      (s) => ({ ...s, pts: offsetPoints(s.pts, dx, dy) }),
+      offsetPoints(selected.pts, dx, dy),
+    );
+  } else paint();
 }
 function paint() {
   let ctx = ink.getContext("2d");
@@ -796,7 +805,79 @@ function stylusInput(event) {
 }
 for (const type of Object.keys(stylusEvents))
   ink.addEventListener(type, stylusInput, { passive: false });
+
+const inkPalette = $("#inkPalette");
+const inkColors = [
+  ["墨黑", "#192c43"], ["灰色", "#78818f"], ["棕色", "#854b2d"], ["淺棕", "#c58d59"],
+  ["紅色", "#d93851"], ["橘色", "#ef791b"], ["黃色", "#ffda29"], ["黃綠", "#97ca41"],
+  ["綠色", "#008462"], ["薄荷綠", "#50d9ab"], ["天藍", "#23b5e3"], ["藍色", "#2466da"],
+  ["靛藍", "#4145a8"], ["紫色", "#853ac9"], ["薰衣草紫", "#bd93eb"], ["粉紅", "#ef65a1"],
+];
+function activeColor() {
+  if (tool !== LASSO) return colors[tool];
+  if (!selected) return null;
+  const unique = new Set(Array.from(selected.items, (s) => s.color));
+  return unique.size === 1 ? unique.values().next().value : null;
+}
+function updateColorButton() {
+  const b = $("#inkColor");
+  if (!b) return;
+  b.disabled = tool === LASSO && !selected;
+  b.style.setProperty("--ink-color", activeColor() || "");
+}
+function closePalette() {
+  inkPalette.hidden = true;
+  $("#inkColor")?.setAttribute("aria-expanded", "false");
+}
+function chooseColor(color) {
+  if (inkPalette.hidden || stroke) return;
+  closePalette();
+  if (tool === LASSO) {
+    if (selected && activeColor() !== color)
+      editSelection((s) => ({ ...s, color }));
+  } else {
+    colors[tool] = color;
+    updateColorButton();
+  }
+  $("#inkColor")?.focus({ preventScroll: true });
+}
+for (const [name, color] of inkColors) {
+  const swatch = button($("#swatches"), "", name, () => chooseColor(color));
+  swatch.style.setProperty("--ink-color", color);
+  swatch.dataset.color = color;
+  swatch.append(document.createElement("i"));
+}
+$("#customInk").onchange = (e) => chooseColor(e.target.value);
+function togglePalette() {
+  if (!inkPalette.hidden) return closePalette();
+  const b = $("#inkColor"), r = b.getBoundingClientRect();
+  const color = activeColor();
+  for (const swatch of $("#swatches").children)
+    swatch.setAttribute("aria-pressed", swatch.dataset.color === color);
+  $("#customInk").value = color || colors[0];
+  b.setAttribute("aria-expanded", "true");
+  inkPalette.hidden = false;
+  const top = r.bottom + 6;
+  inkPalette.style.top = top + "px";
+  inkPalette.style.maxHeight = Math.max(46, innerHeight - top - 8) + "px";
+  const width = inkPalette.offsetWidth;
+  inkPalette.style.left = Math.max(8, Math.min(innerWidth - width - 8,
+    r.left + (r.width - width) / 2)) + "px";
+}
+document.addEventListener("pointerdown", (e) => {
+  if (!inkPalette.hidden && !e.target.closest("#inkColor, #inkPalette"))
+    closePalette();
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !inkPalette.hidden) {
+    closePalette();
+    $("#inkColor")?.focus();
+  }
+});
+window.addEventListener("resize", closePalette);
+$("#bar").addEventListener("scroll", closePalette);
 function toolbar() {
+  closePalette();
   let bar = $("#bar"),
     foot = $("footer");
   bar.replaceChildren();
@@ -815,29 +896,15 @@ function toolbar() {
     ),
   );
   ink.style.cursor = tool === 3 ? "grab" : "crosshair";
+  if (tool < 2 || tool === LASSO) {
+    const b = button(bar, "", tool === LASSO ? "變更圈選顏色" : "選擇顏色", togglePalette);
+    b.id = "inkColor";
+    b.setAttribute("aria-controls", "inkPalette");
+    b.setAttribute("aria-expanded", "false");
+    b.append(document.createElement("i"));
+    updateColorButton();
+  }
   if (tool < 2) {
-    for (let c of tool
-      ? ["#ffda29", "#74ef91", "#ff80bf", "#63d9ff"]
-      : ["#192c43", "#2466da", "#d93851", "#008462"]) {
-      let b = button(
-        bar,
-        "",
-        "選色 " + c,
-        () => {
-          colors[tool] = c;
-          toolbar();
-        },
-        colors[tool] === c,
-      );
-      b.innerHTML = '<i style="background:' + c + '"></i>';
-    }
-    let color = document.createElement("input");
-    color.type = "color";
-    color.value = colors[tool];
-    color.style.width = "44px";
-    color.setAttribute("aria-label", "自訂顏色");
-    color.oninput = () => (colors[tool] = color.value);
-    bar.append(color);
     let range = document.createElement("input");
     range.type = "range";
     range.min = 1;

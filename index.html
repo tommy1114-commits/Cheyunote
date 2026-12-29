@@ -4,7 +4,7 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>Cheyunote · 手寫筆記</title>
-  <link rel="stylesheet" href="style.css?v=4.4" />
+  <link rel="stylesheet" href="style.css?v=4.6" />
   <header>
     <strong><i data-lucide="notebook-pen"></i>Cheyunote</strong
     ><button id="back" hidden aria-label="回筆記庫">
@@ -38,6 +38,10 @@
   </main>
   <div id="editor" hidden>
     <nav id="bar"></nav>
+    <div id="inkPalette" role="group" aria-label="筆跡顏色" hidden>
+      <div id="swatches"></div>
+      <label>自訂顏色<input type="color" id="customInk" /></label>
+    </div>
     <div id="desk">
       <div id="sheet">
         <canvas id="base"></canvas
@@ -66,7 +70,7 @@
     </form>
   </dialog>
   <script src="vendor/lucide.min.js"></script>
-  <script type="module" src="app.js?v=4.4"></script>
+  <script type="module" src="app.js?v=4.6"></script>
 </html>
 
 
