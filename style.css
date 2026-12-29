@@ -335,3 +335,41 @@ canvas {
     justify-content: flex-start;
   }
 }
+.path {
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+  gap: 6px;
+}
+.path button,
+.folder,
+.document {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.folder,
+.document {
+  align-self: start;
+  justify-content: start;
+  min-height: 78px;
+  padding: 14px;
+  background: #fff;
+}
+.folder {
+  background: #e3f1eb;
+  border-color: #c8e3da;
+  color: #125849;
+}
+.folder svg,
+.document svg {
+  width: 25px;
+  height: 25px;
+}
+.document:hover,
+.folder:hover {
+  border-color: var(--green);
+}
+dialog {
+  max-height: 90dvh;
+  overflow-y: auto;
+}

@@ -43,9 +43,10 @@ const palettes = [
   ["#efe2fa", "#b7a2d9", "#746599"],
 ];
 function library() {
-  let list = notes
+  let list = scopeNotes()
     .filter(
       (n) =>
+        (favorites || where(n) === here) &&
         (!favorites || n.star) &&
         n.name.toLowerCase().includes($("#search").value.toLowerCase()),
     )
@@ -54,7 +55,7 @@ function library() {
     );
   let el = $("#books");
   el.replaceChildren();
-  if (!list.length)
+  if (!browse() && !list.length)
     el.textContent = notes.length
       ? "沒有符合的筆記"
       : "按「新增筆記」開始書寫，或匯入 PDF 和圖片。";
@@ -117,6 +118,8 @@ async function save(n = current) {
 }
 function create(name, paper = 0, src = "", count = 1, source = "") {
   let n = {
+    space: target,
+    dir: here,
     id: uid(),
     name,
     paper,
@@ -441,27 +444,29 @@ function toolbar() {
   icons();
 }
 async function exportPDF() {
-  let n = current,
-    doc = pdf,
-    out,
-    c = document.createElement("canvas");
   try {
-    if (!window.jspdf) await script("vendor/jspdf.umd.min.js");
-    for (let i = 0; i < n.pages.length; i++) {
-      await background(c, n, i, doc);
-      let ctx = c.getContext("2d");
-      ctx.globalCompositeOperation = "multiply";
-      n.pages[i].forEach((s) => draw(ctx, s));
-      let format = [c.width / 2, c.height / 2],
-        orientation = c.width > c.height ? "l" : "p";
-      if (!out) out = new jspdf.jsPDF({ unit: "pt", format, orientation });
-      else out.addPage(format, orientation);
-      out.addImage(c.toDataURL("image/jpeg", 0.94), "JPEG", 0, 0, ...format);
-    }
-    out.save(n.name.replace(/\.pdf$/i, "") + ".pdf");
+    let n = current;
+    (await renderPDF(n, pdf)).save(n.name.replace(/\.pdf$/i, "") + ".pdf");
   } catch (err) {
     alert(err.message);
   }
+}
+async function renderPDF(n, doc) {
+  let out,
+    c = document.createElement("canvas");
+  if (!window.jspdf) await script("vendor/jspdf.umd.min.js");
+  for (let i = 0; i < n.pages.length; i++) {
+    await background(c, n, i, doc);
+    let ctx = c.getContext("2d");
+    ctx.globalCompositeOperation = "multiply";
+    n.pages[i].forEach((s) => draw(ctx, s));
+    let format = [c.width / 2, c.height / 2],
+      orientation = c.width > c.height ? "l" : "p";
+    if (!out) out = new jspdf.jsPDF({ unit: "pt", format, orientation });
+    else out.addPage(format, orientation);
+    out.addImage(c.toDataURL("image/jpeg", 0.94), "JPEG", 0, 0, ...format);
+  }
+  return out;
 }
 function script(src) {
   return new Promise((resolve, reject) => {
@@ -477,7 +482,8 @@ let client =
     "293418572910-m0r6kqiipo7usjbbbdmng0ma7625vemm.apps.googleusercontent.com",
   apiKey = localStorage.cheyuPicker || "";
 const root = "https://www.googleapis.com/drive/v3/",
-  scope = "https://www.googleapis.com/auth/drive.file";
+  scope =
+    "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly";
 async function request(url, opt = {}) {
   if (!token) throw Error("請連線 Google Drive");
   let r = await fetch(url, {
@@ -491,66 +497,250 @@ async function request(url, opt = {}) {
   if (!r.ok) throw Error("Drive " + r.status);
   return r;
 }
-async function list() {
+const DEFAULT = "1SE1CHA_m6BPARXlphYxk2OOVYEeyzuAM",
+  FOLDER = "application/vnd.google-apps.folder";
+let target = localStorage.cheyuFolder || DEFAULT,
+  here = target,
+  tree = new Map(),
+  ready = false;
+const valid = (id) => /^[a-zA-Z0-9_-]{10,}$/.test(id);
+const scopeNotes = () => notes.filter((n) => (n.space || DEFAULT) === target);
+const where = (n) =>
+  tree.get(n.source)?.parent || (tree.has(n.dir) ? n.dir : target);
+let nav = document.createElement("section");
+nav.className = "path";
+$("#books").before(nav);
+function browse() {
+  nav.replaceChildren();
+  let path = [],
+    f = tree.get(here);
+  while (f) {
+    path.unshift(f);
+    f = tree.get(f.parent);
+  }
+  if (!path.length) nav.append("本機筆記 · 連線 Google Drive 後顯示雲端文件");
+  for (let dir of path)
+    button(
+      nav,
+      "folder",
+      dir.name,
+      () => {
+        here = dir.id;
+        library();
+      },
+      dir.id === here,
+      dir.name,
+    );
+  if (favorites) return 0;
+  let count = 0;
+  for (let f of tree.values()) {
+    if (
+      f.parent !== here ||
+      !f.name.toLowerCase().includes($("#search").value.toLowerCase())
+    )
+      continue;
+    let folder = f.mimeType === FOLDER;
+    if (
+      !folder &&
+      (!/^(application\/pdf|image\/(jpeg|png|webp)|application\/vnd\.google-apps\.(document|spreadsheet|presentation))$/.test(
+        f.mimeType,
+      ) ||
+        scopeNotes().some((n) => n.source === f.id))
+    )
+      continue;
+    let b = button(
+      $("#books"),
+      folder ? "folder" : "file-down",
+      f.name,
+      () => {
+        if (folder) {
+          here = f.id;
+          library();
+        } else importDrive(f);
+      },
+      false,
+      f.name,
+    );
+    b.className = folder ? "folder" : "document";
+    count++;
+  }
+  return count;
+}
+async function importDrive(f) {
+  try {
+    let old = scopeNotes().find((n) => n.source === f.id);
+    if (old) return openNote(old);
+    if (+f.size > 20 * 1024 * 1024 && !f.mimeType.includes("google-apps"))
+      throw Error("超過 20 MB");
+    let native = f.mimeType.startsWith("application/vnd.google-apps.");
+    let res = await request(
+      root +
+        "files/" +
+        encodeURIComponent(f.id) +
+        (native
+          ? "/export?mimeType=application%2Fpdf"
+          : "?alt=media&supportsAllDrives=true"),
+    );
+    await ingest(
+      new Blob([await res.blob()], {
+        type: native ? "application/pdf" : f.mimeType,
+      }),
+      f.name,
+      f.id,
+    );
+  } catch (err) {
+    alert("無法開啟 " + err.message);
+  }
+}
+const folderField =
+  '<label>同步資料夾網址或 ID<input required id="folder"></label><p>將要求 Drive 全碟唯讀權限以列出文件。筆記及手寫版 PDF 會寫入指定資料夾，擁有存取權的人可能看得到。切換資料夾會切換筆記庫。</p>';
+function fillFolder() {
+  $("#folder").value = "https://drive.google.com/drive/folders/" + target;
+}
+async function chooseFolder() {
+  let value = $("#folder").value.trim(),
+    id = value.match(/\/folders\/([\w-]+)/)?.[1] || value;
+  if (!valid(id)) throw Error("資料夾 ID 不正確");
+  let f = await (
+    await request(
+      root +
+        "files/" +
+        id +
+        "?supportsAllDrives=true&fields=id,name,mimeType,trashed,shared,capabilities(canAddChildren)",
+    )
+  ).json();
+  if (f.trashed || f.mimeType !== FOLDER || !f.capabilities?.canAddChildren)
+    throw Error("請選擇有新增權限的資料夾");
+  if (id !== target && current) throw Error("請返回筆記庫再切換資料夾");
+  if (
+    (!ready || target !== id) &&
+    !confirm(
+      "同步至「" +
+        f.name +
+        "」" +
+        (f.shared ? "（已共用）" : "") +
+        "？此筆記庫的本機筆記也會上傳。",
+    )
+  )
+    return false;
+  if (target !== id || !ready) {
+    here = id;
+    tree.clear();
+  }
+  target = localStorage.cheyuFolder = id;
+  tree.set(id, f);
+  ready = true;
+  return true;
+}
+async function children(id) {
   let files = [],
     next = "";
   do {
     let q = new URLSearchParams({
-      q: "trashed=false and appProperties has { key='app' and value='cheyunote1' }",
-      fields: "nextPageToken,files(id,appProperties,mimeType)",
+      q: "trashed=false and '" + id + "' in parents",
+      fields:
+        "nextPageToken,incompleteSearch,files(id,name,size,appProperties,mimeType)",
       pageSize: 1000,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
     });
     if (next) q.set("pageToken", next);
     let data = await (await request(root + "files?" + q)).json();
+    if (data.incompleteSearch) throw Error("清單不完整");
     files.push(...data.files);
     next = data.nextPageToken;
   } while (next);
   return files;
 }
-async function upload(n, remote, folder) {
-  let { synced, ...copy } = n;
-  let meta = {
-    name: n.name + ".cheyu.json",
-    appProperties: { app: "cheyunote1", note: n.id, rev: n.rev },
+async function scan() {
+  let map = new Map([[target, tree.get(target)]]),
+    folder,
+    outputs = new Map();
+  for (let dir of map.values()) {
+    if (dir.mimeType !== FOLDER) continue;
+    for (let f of await children(dir.id)) {
+      let props = f.appProperties || {};
+      if (props.app === "cheyunote2") {
+        if (props.kind === "data" && dir.id === target && f.mimeType === FOLDER)
+          folder = f.id;
+        if (props.kind === "pdf")
+          outputs.set(props.note, { ...f, parent: dir.id });
+        continue;
+      }
+      if (props.app === "cheyunote1" || map.has(f.id)) continue;
+      map.set(f.id, { ...f, parent: dir.id });
+    }
+  }
+  tree = map;
+  if (!map.has(here)) here = target;
+  return {
+    folder,
+    outputs,
+    files: folder
+      ? (await children(folder)).filter(
+          (f) =>
+            f.appProperties?.kind === "ink" &&
+            f.appProperties.app === "cheyunote2",
+        )
+      : [],
   };
-  if (!remote) meta.parents = [folder];
+}
+async function sendFile(n, remote, parent, body, kind) {
+  let pdf = kind === "pdf",
+    mime = pdf ? "application/pdf" : "application/json";
+  let meta = {
+    name: pdf
+      ? n.name.replace(/\.(pdf|png|jpe?g|webp)$/i, "") + "_手寫版.pdf"
+      : n.name + ".cheyu.json",
+    mimeType: mime,
+    appProperties: { app: "cheyunote2", kind, note: n.id, rev: n.rev },
+  };
+  if (!remote) meta.parents = [parent];
   let r = await request(
     "https://www.googleapis.com/upload/drive/v3/files" +
       (remote ? "/" + remote.id : "") +
-      "?uploadType=resumable",
+      "?uploadType=resumable&supportsAllDrives=true",
     {
       method: remote ? "PATCH" : "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Upload-Content-Type": "application/json",
+        "X-Upload-Content-Type": mime,
       },
       body: JSON.stringify(meta),
     },
   );
   let url = r.headers.get("location");
-  if (!url || new URL(url).hostname !== "www.googleapis.com")
+  if (!url || new URL(url).origin !== "https://www.googleapis.com")
     throw Error("無法取得上傳位置");
   await request(url, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(copy),
+    headers: { "Content-Type": mime },
+    body,
   });
-  n.synced = copy.rev;
-  await set(n.id, n);
+}
+async function mirror(n, existing) {
+  let snapshot = structuredClone(n),
+    doc = snapshot.src.startsWith("data:application/pdf")
+      ? await readPDF(snapshot.src)
+      : null;
+  try {
+    let out = await renderPDF(snapshot, doc);
+    if (n.rev === snapshot.rev)
+      await sendFile(snapshot, existing, where(n), out.output("blob"), "pdf");
+  } finally {
+    await doc?.destroy();
+  }
 }
 async function sync() {
-  if (!token || busy || stroke || dirty) return false;
+  if (!ready || !token || busy || stroke || dirty) return false;
   busy = true;
   status("同步中…");
   try {
-    let files = await list(),
-      folder = files.find(
-        (f) => f.mimeType === "application/vnd.google-apps.folder",
-      )?.id;
+    let { folder, outputs, files } = await scan();
     let blocked = false;
     for (let f of files.filter((f) => f.appProperties.note)) {
       let { note: id, rev } = f.appProperties,
-        n = notes.find((x) => x.id === id);
+        n = scopeNotes().find((x) => x.id === id);
       if (n?.rev === rev) {
         if (n.synced !== rev) {
           n.synced = rev;
@@ -587,13 +777,14 @@ async function sync() {
         notes.push(copy);
         await set(copy.id, copy);
       }
+      incoming.space = target;
       incoming.synced = rev;
       if (n) notes[notes.indexOf(n)] = incoming;
       else notes.push(incoming);
       await set(id, incoming);
     }
-    for (let n of [...notes]) {
-      if (n.synced === n.rev || stroke) continue;
+    for (let n of scopeNotes()) {
+      if (stroke) break;
       let remote = files.find((f) => f.appProperties.note === n.id);
       if (remote && remote.appProperties.rev !== n.synced) {
         blocked = true;
@@ -602,23 +793,32 @@ async function sync() {
       if (!folder)
         folder = (
           await (
-            await request(root + "files", {
+            await request(root + "files?supportsAllDrives=true", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                name: "Cheyunote",
-                mimeType: "application/vnd.google-apps.folder",
-                appProperties: { app: "cheyunote1" },
+                name: "Cheyunote資料",
+                parents: [target],
+                mimeType: FOLDER,
+                appProperties: { app: "cheyunote2", kind: "data" },
               }),
             })
           ).json()
         ).id;
-      await upload(n, remote, folder);
+      if (!remote || n.synced !== n.rev) {
+        let { synced, ...copy } = n;
+        await sendFile(copy, remote, folder, JSON.stringify(copy), "ink");
+        n.synced = copy.rev;
+        await set(n.id, n);
+      }
+      let output = outputs.get(n.id);
+      if (n.synced === n.rev && output?.appProperties.rev !== n.rev)
+        await mirror(n, output);
     }
     status(
       blocked
         ? "雲端有更新，請返回筆記庫"
-        : notes.some((n) => n.synced !== n.rev)
+        : scopeNotes().some((n) => n.synced !== n.rev)
           ? "等待同步"
           : "已同步",
     );
@@ -641,13 +841,16 @@ async function connect(pick = false) {
   try {
     if (token && (!pick || !apiKey)) {
       if (busy) return;
-      if (
-        await modal(
-          "Google Drive",
-          '所有本機筆記會同步至已連線帳號。<p><label>更新 Picker API 金鑰<input type="password" id="newKey" placeholder="留空沿用原設定"></label></p><p><button type="button" id="disconnect">中斷連線，保留本機資料</button></p>',
-          "立即同步",
-        )
-      ) {
+      let pending = modal(
+        "Google Drive",
+        "" +
+          folderField +
+          '<p><label>更新 Picker API 金鑰<input type="password" id="newKey" placeholder="留空沿用原設定"></label></p><p><button type="button" id="disconnect">中斷連線，保留本機資料</button></p>',
+        "立即同步",
+      );
+      fillFolder();
+      if (await pending) {
+        if (busy || !(await chooseFolder())) return;
         if ($("#newKey").value.trim())
           apiKey = localStorage.cheyuPicker = $("#newKey").value.trim();
         if ((await sync()) && pick && apiKey) picker();
@@ -658,9 +861,11 @@ async function connect(pick = false) {
       await script("https://accounts.google.com/gsi/client");
     let dialog = modal(
       "連線 Google Drive",
-      '<label>網頁用戶端 ID<input required id="cid"></label><label>Google Picker API 金鑰（從 Drive 選檔用）<input id="key" type="password"></label>連線後會將此瀏覽器所有筆記同步到所選帳號。請使用自己的裝置及固定帳號。',
+      '<label>網頁用戶端 ID<input required id="cid"></label><label>Google Picker API 金鑰（從 Drive 選檔用）<input id="key" type="password"></label>' +
+        folderField,
       "授權並同步",
     );
+    fillFolder();
     $("#cid").value = client;
     $("#key").value = apiKey;
     if (!(await dialog)) return;
@@ -675,7 +880,7 @@ async function connect(pick = false) {
         callback: async (r) => {
           if (
             !r.access_token ||
-            !google.accounts.oauth2.hasGrantedAllScopes(r, scope)
+            !google.accounts.oauth2.hasGrantedAllScopes(r, ...scope.split(" "))
           ) {
             status("未授權");
             return;
@@ -698,10 +903,17 @@ async function connect(pick = false) {
             }
             localStorage.cheyuUser = user;
             token = r.access_token;
+            ready = false;
+            if (!(await chooseFolder())) {
+              token = "";
+              status("已取消");
+              return;
+            }
             if ((await sync()) && pick) picker();
-          } catch {
+          } catch (err) {
             token = "";
-            status("請確認已啟用 Drive API");
+            status("連線失敗");
+            alert(err.message + "，請檢查資料夾網址、帳號與 Drive API 權限");
           }
         },
       })
@@ -713,6 +925,10 @@ async function connect(pick = false) {
 document.addEventListener("click", (e) => {
   if (e.target.id === "disconnect" && !busy) {
     token = "";
+    ready = false;
+    tree.clear();
+    here = target;
+    library();
     $("dialog").close("cancel");
     status("僅存本機");
   }
@@ -739,23 +955,7 @@ async function picker() {
       .setCallback(async (data) => {
         if (data.action !== p.Action.PICKED) return;
         try {
-          let f = data.docs[0],
-            old = notes.find((n) => n.source === f.id);
-          if (old) return openNote(old);
-          let native = f.mimeType.startsWith("application/vnd.google-apps.");
-          let res = await request(
-            root +
-              "files/" +
-              encodeURIComponent(f.id) +
-              (native ? "/export?mimeType=application%2Fpdf" : "?alt=media"),
-          );
-          await ingest(
-            new Blob([await res.blob()], {
-              type: native ? "application/pdf" : f.mimeType,
-            }),
-            f.name,
-            f.id,
-          );
+          await importDrive(data.docs[0]);
         } catch (err) {
           alert("無法開啟 " + err.message);
         }
