@@ -210,6 +210,7 @@ async function openNote(n) {
   }
 }
 $("#back").onclick = () => {
+  resetTouch();
   epoch++;
   current = null;
   setTimeout(sync, 200);
@@ -264,12 +265,126 @@ let ink = $("#ink"),
   tool = 0,
   colors = ["#192c43", "#ffda29"],
   sizes = [3, 24];
+const desk = $("#desk"),
+  sheet = $("#sheet"),
+  points = new Map();
+let pinch = null,
+  pull = 0,
+  multi = false,
+  loading = false;
+function resetTouch() {
+  points.clear();
+  pinch = null;
+  pull = 0;
+  multi = false;
+  delete desk.dataset.turn;
+}
+function pair() {
+  let [a, b] = points.values();
+  return {
+    x: (a.x + b.x) / 2,
+    y: (a.y + b.y) / 2,
+    d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+  };
+}
+function anchor(x, y) {
+  let r = sheet.getBoundingClientRect();
+  return { u: (x - r.left) / r.width, v: (y - r.top) / r.height };
+}
+function zoomAt(z, x, y, at) {
+  zoom = Math.max(0.5, Math.min(4, z));
+  scale();
+  let r = sheet.getBoundingClientRect();
+  desk.scrollLeft += r.left + at.u * r.width - x;
+  desk.scrollTop += r.top + at.v * r.height - y;
+}
+function centerZoom(z) {
+  let r = desk.getBoundingClientRect(),
+    x = r.left + r.width / 2,
+    y = r.top + r.height / 2;
+  zoomAt(z, x, y, anchor(x, y));
+}
+function turn() {
+  if (!current || multi) return 0;
+  if (pull > 55 && page + 1 < current.pages.length) return 1;
+  if (pull < -55 && page > 0) return -1;
+  return 0;
+}
+desk.addEventListener("pointerdown", (e) => {
+  if (
+    stroke ||
+    !current ||
+    loading ||
+    (e.pointerType !== "touch" && tool !== 3)
+  )
+    return;
+  desk.setPointerCapture(e.pointerId);
+  points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (points.size === 2) {
+    multi = true;
+    pull = 0;
+    delete desk.dataset.turn;
+    let c = pair();
+    pinch = { ...anchor(c.x, c.y), z: zoom, d: c.d };
+  }
+});
+desk.addEventListener("pointermove", (e) => {
+  let old = points.get(e.pointerId);
+  if (!old || stroke) return;
+  points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (points.size === 2 && pinch) {
+    let p = pair();
+    zoomAt((pinch.z * p.d) / pinch.d, p.x, p.y, pinch);
+  } else if (points.size === 1) {
+    let dy = old.y - e.clientY,
+      dx = old.x - e.clientX,
+      start = desk.scrollTop;
+    desk.scrollLeft += dx;
+    desk.scrollTop += dy;
+    let excess = dy - (desk.scrollTop - start);
+    if (Math.abs(dx) > Math.abs(dy) || dy * pull < 0) pull = 0;
+    if (
+      Math.abs(dy) >= Math.abs(dx) &&
+      (desk.scrollTop <= 0 ||
+        desk.scrollTop + desk.clientHeight >= desk.scrollHeight - 1)
+    )
+      pull += excess;
+    else pull = 0;
+    if (turn())
+      desk.dataset.turn = turn() > 0 ? "放開前往下一頁" : "放開回到上一頁";
+    else delete desk.dataset.turn;
+  }
+});
+function lift(e) {
+  if (!points.has(e.pointerId)) return;
+  let step = e.type === "pointerup" ? turn() : 0;
+  points.delete(e.pointerId);
+  if (points.size === 2) {
+    let p = pair();
+    pinch = { ...anchor(p.x, p.y), z: zoom, d: p.d };
+  }
+  if (points.size) return;
+  resetTouch();
+  if (step) {
+    page += step;
+    show(step < 0);
+  }
+}
+for (let type of ["pointerup", "pointercancel", "lostpointercapture"])
+  desk.addEventListener(type, lift);
+for (let type of ["gesturestart", "gesturechange", "gestureend"])
+  desk.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+window.addEventListener("blur", resetTouch);
 function scale() {
+  let label = $("#ratio");
+  if (label) label.textContent = Math.round(zoom * 100) + "%";
   $("#sheet").style.width =
     Math.min($("#desk").clientWidth - 32, 900) * zoom + "px";
 }
 window.onresize = scale;
-async function show() {
+async function show(fromBelow = false) {
+  resetTouch();
+  loading = true;
   let key = ++epoch;
   $("#bar").replaceChildren();
   $("footer").replaceChildren();
@@ -286,7 +401,8 @@ async function show() {
   scale();
   paint();
   toolbar();
-  $("#desk").scrollTop = 0;
+  loading = false;
+  desk.scrollTop = fromBelow ? desk.scrollHeight : 0;
 }
 function draw(ctx, s) {
   ctx.save();
@@ -340,6 +456,7 @@ function move(e) {
 ink.onpointerdown = (e) => {
   if (tool === 3 || stroke || e.pointerType === "touch" || e.button !== 0)
     return;
+  resetTouch();
   ink.setPointerCapture(e.pointerId);
   if (tool < 2) {
     cache.width = ink.width;
@@ -384,7 +501,7 @@ function toolbar() {
       tool === i,
     ),
   );
-  ink.style.touchAction = tool === 3 ? "auto" : "none";
+  ink.style.cursor = tool === 3 ? "grab" : "crosshair";
   if (tool < 2) {
     for (let c of tool
       ? ["#ffda29", "#74ef91", "#ff80bf", "#63d9ff"]
@@ -443,11 +560,16 @@ function toolbar() {
     save();
     show();
   });
-  for (let i of [-1, 1])
-    button(foot, i < 0 ? "zoom-out" : "zoom-in", "縮放 " + i, () => {
-      zoom = Math.min(4, Math.max(0.5, zoom + i * 0.25));
-      scale();
-    });
+  button(foot, "zoom-out", "縮小", () => centerZoom(zoom - 0.25));
+  button(
+    foot,
+    "",
+    "回到 100%",
+    () => centerZoom(1),
+    false,
+    Math.round(zoom * 100) + "%",
+  ).id = "ratio";
+  button(foot, "zoom-in", "放大", () => centerZoom(zoom + 0.25));
   button(foot, "download", "匯出 PDF", exportPDF, false, "PDF");
   if (current.paused) {
     bar.textContent = "暫存副本 · 唯讀";
@@ -673,8 +795,8 @@ function editButtons(el, n, f) {
       let message = folder
         ? "整個資料夾及其中所有內容（含未顯示的檔案）會移至 Google Drive 垃圾桶。"
         : f
-          ? "將 Drive 原檔、關聯筆記與手寫版 PDF 移至垃圾桶。"
-          : "將筆記與手寫版 PDF 移至垃圾桶。";
+          ? "將 Drive 原檔與關聯筆記移至垃圾桶，保留備份。"
+          : "將筆記與 PDF 移至垃圾桶，保留備份。";
       if (
         !(await modal(
           "刪除「" + name + "」？",
@@ -719,7 +841,7 @@ function editButtons(el, n, f) {
             inkFile = latest.files.find(
               (x) => x.appProperties.note === item.id,
             );
-          if (out) await patch(out, { trashed: true });
+          if (out && !item.source) await patch(out, { trashed: true });
           if (inkFile) await patch(inkFile, { trashed: true });
         }
       });
@@ -728,32 +850,20 @@ function editButtons(el, n, f) {
     "刪除",
   );
 }
-const pdfName = (name) =>
-  name.replace(/\.(pdf|png|jpe?g|webp)$/i, "") + "_手寫版.pdf";
+const pdfName = (name) => name.replace(/\.(pdf|png|jpe?g|webp)$/i, "") + ".pdf";
 async function reconcile(n, remote, out) {
   let source = tree.get(n.source);
   let missingSource = n.source && !n.external && !source;
   let missing =
     (!remote && (n.synced || n.paused)) ||
     missingSource ||
-    (!out && remote) ||
+    (!out && remote && !n.source) ||
     (!source && !out && n.dir && n.dir !== target && !tree.has(n.dir));
   if (missing) {
-    if (missingSource && out && n !== current && valid(n.source) && !n.paused) {
-      let info = await request(
-        root +
-          "files/" +
-          encodeURIComponent(n.source) +
-          "?supportsAllDrives=true&fields=trashed",
-      )
-        .then((r) => r.json())
-        .catch(() => null);
-      if (info?.trashed) await patch(out, { trashed: true });
-    }
     if (!n.paused) {
       n.paused = true;
       await set(n.id, n);
-      if (n === current) {
+      if (n && n === current) {
         ink.style.pointerEvents = "none";
         toolbar();
       }
@@ -767,15 +877,19 @@ async function reconcile(n, remote, out) {
   if (n !== current && n.synced === n.rev) {
     let dir = source?.parent || out?.parent || n.dir;
     let name = source?.name || n.name;
-    if (!source && out && out.name !== pdfName(n.name) && !n.external)
+    if (
+      !source &&
+      out &&
+      out.name !== pdfName(n.name) &&
+      !n.external &&
+      !/_手寫版\.pdf$/i.test(out.name)
+    )
       name = out.name.replace(/(_手寫版)?\.pdf$/i, "");
     if (n.name !== name || n.dir !== dir) {
       n.name = name;
       n.dir = dir;
       await set(n.id, n);
     }
-    if (source && out && (out.parent !== dir || out.name !== pdfName(name)))
-      await patch(out, { name: pdfName(name) }, dir);
   }
   return true;
 }
@@ -848,7 +962,10 @@ function browse() {
 async function importDrive(f) {
   try {
     let old = scopeNotes().find((n) => !n.paused && n.source === f.id);
+    f = tree.get(f.id) || f;
     if (old) return openNote(old);
+    if (f.appProperties?.cnNote)
+      throw Error("此檔已含筆跡，請先同步或還原對應的筆記資料，避免重複疊印");
     if (+f.size > 20 * 1024 * 1024 && !f.mimeType.includes("google-apps"))
       throw Error("超過 20 MB");
     let native = f.mimeType.startsWith("application/vnd.google-apps.");
@@ -872,7 +989,7 @@ async function importDrive(f) {
   }
 }
 const folderField =
-  '<label>同步資料夾網址或 ID<input required id="folder"></label><p>預設讀取全碟及管理 App 檔案。</p><label><input id="full" type="checkbox">允許雙向管理原檔（Google 會授予整個 Drive 讀寫權，程式只管理同步範圍內的原檔）</label><p>筆記及手寫版 PDF 會寫入指定資料夾，擁有存取權的人可能看得到。切換資料夾會切換筆記庫。</p>';
+  '<label>同步資料夾網址或 ID<input required id="folder"></label><p>預設讀取全碟及管理 App 檔案。</p><label><input id="full" type="checkbox">允許雙向管理原檔（Google 會授予整個 Drive 讀寫權，程式只管理同步範圍內的原檔）</label><p>書寫後將先備份，再更新同一份 PDF 或圖片原檔，擁有存取權的人可能看得到。切換資料夾會切換筆記庫。</p>';
 function fillFolder() {
   $("#full").checked = full || localStorage.cheyuFull === "1";
   $("#folder").value = "https://drive.google.com/drive/folders/" + target;
@@ -919,7 +1036,7 @@ async function children(id) {
     let q = new URLSearchParams({
       q: "trashed=false and '" + id + "' in parents",
       fields:
-        "nextPageToken,incompleteSearch,files(id,name,size,appProperties,mimeType)",
+        "nextPageToken,incompleteSearch,files(id,name,size,sha256Checksum,appProperties,mimeType)",
       pageSize: 1000,
       supportsAllDrives: true,
       includeItemsFromAllDrives: true,
@@ -932,6 +1049,7 @@ async function children(id) {
   } while (next);
   return files;
 }
+
 async function scan() {
   let map = new Map([[target, tree.get(target)]]),
     folder,
@@ -965,23 +1083,22 @@ async function scan() {
       : [],
   };
 }
-async function sendFile(n, remote, parent, body, kind) {
-  let pdf = kind === "pdf",
-    mime = pdf ? "application/pdf" : "application/json";
-  let meta = {
-    name: pdf
-      ? n.name.replace(/\.(pdf|png|jpe?g|webp)$/i, "") + "_手寫版.pdf"
-      : n.name + ".cheyu.json",
-    mimeType: mime,
-    appProperties: { app: "cheyunote2", kind, note: n.id, rev: n.rev },
-  };
-  if (!remote) meta.parents = [parent];
-  let r = await request(
+const bytesFromSource = (n) =>
+  Uint8Array.from(atob(n.src.split(",")[1]), (v) => v.charCodeAt(0));
+async function digest(bytes) {
+  let hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+async function uploadContent(meta, body, id) {
+  let mime = meta.mimeType;
+  let res = await request(
     "https://www.googleapis.com/upload/drive/v3/files" +
-      (remote ? "/" + remote.id : "") +
-      "?uploadType=resumable&supportsAllDrives=true",
+      (id ? "/" + encodeURIComponent(id) : "") +
+      "?uploadType=resumable&supportsAllDrives=true&fields=id,sha256Checksum",
     {
-      method: remote ? "PATCH" : "POST",
+      method: id ? "PATCH" : "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Upload-Content-Type": mime,
@@ -989,27 +1106,243 @@ async function sendFile(n, remote, parent, body, kind) {
       body: JSON.stringify(meta),
     },
   );
-  let url = r.headers.get("location");
+  let url = res.headers.get("location");
   if (!url || new URL(url).origin !== "https://www.googleapis.com")
     throw Error("無法取得上傳位置");
-  await request(url, {
-    method: "PUT",
-    headers: { "Content-Type": mime },
-    body,
-  });
+  return (
+    await request(url, {
+      method: "PUT",
+      headers: { "Content-Type": mime },
+      body,
+    })
+  ).json();
 }
-async function mirror(n, existing) {
-  let snapshot = structuredClone(n),
-    doc = snapshot.src.startsWith("data:application/pdf")
-      ? await readPDF(snapshot.src)
-      : null;
-  try {
-    let out = await renderPDF(snapshot, doc);
-    if (n.rev === snapshot.rev)
-      await sendFile(snapshot, existing, where(n), out.output("blob"), "pdf");
-  } finally {
-    await doc?.destroy();
+async function sendInk(n, remote, parent) {
+  let meta = {
+    name: n.name + ".cheyu.json",
+    mimeType: "application/json",
+    appProperties: {
+      app: "cheyunote2",
+      kind: "ink",
+      note: n.id,
+      rev: n.rev,
+      source: n.source || "-",
+    },
+  };
+  if (!remote) meta.parents = [parent];
+  return uploadContent(meta, JSON.stringify(n), remote?.id);
+}
+async function backup(n, folder, raw, hash, mime) {
+  let dirs = await children(folder);
+  let dir = dirs.find(
+    (f) =>
+      f.mimeType === FOLDER &&
+      f.appProperties?.kind === "originals" &&
+      f.appProperties?.app === "cheyunote2",
+  );
+  if (!dir)
+    dir = await (
+      await request(root + "files?supportsAllDrives=true", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "原始文件備份",
+          parents: [folder],
+          mimeType: FOLDER,
+          appProperties: { app: "cheyunote2", kind: "originals" },
+        }),
+      })
+    ).json();
+  if (!dir.id) throw Error("無法建立原始文件備份");
+  let old = (await children(dir.id)).find(
+    (f) => f.appProperties?.note === n.id && f.appProperties.kind === "backup",
+  );
+  let result =
+    old ||
+    (await uploadContent(
+      {
+        name: n.name,
+        parents: [dir.id],
+        mimeType: mime,
+        appProperties: { app: "cheyunote2", kind: "backup", note: n.id },
+      },
+      raw,
+    ));
+  if (!result.id || result.sha256Checksum !== hash)
+    throw Error("備份校驗失敗，未覆寫原檔");
+  return result.id;
+}
+async function overlay(n, raw) {
+  if (!window.PDFLib) await script("vendor/pdf-lib.min.js");
+  const { PDFDocument, degrees, BlendMode } = PDFLib;
+  let doc = await PDFDocument.load(raw, { updateMetadata: false });
+  if (doc.getPageCount() !== n.original || n.pages.length < n.original)
+    throw Error("底稿頁數不符");
+  for (let i = 0; i < n.pages.length; i++) {
+    if (i < n.original && !n.pages[i].length) continue;
+    let pg = i < n.original ? doc.getPage(i) : doc.addPage([595, 842]);
+    let box = pg.getCropBox(),
+      rot = (pg.getRotation().angle + 360) % 360;
+    let w = rot % 180 ? box.height : box.width,
+      h = rot % 180 ? box.width : box.height;
+    let canvas = document.createElement("canvas");
+    canvas.width = Math.round((2200 * w) / Math.max(w, h));
+    canvas.height = Math.round((2200 * h) / Math.max(w, h));
+    let ctx = canvas.getContext("2d");
+    for (let s of n.pages[i]) draw(ctx, s);
+    let layer = await doc.embedPng(canvas.toDataURL());
+    pg.drawImage(layer, {
+      width: w,
+      height: h,
+      x: box.x + ([90, 180].includes(rot) ? box.width : 0),
+      y: box.y + ([180, 270].includes(rot) ? box.height : 0),
+      rotate: degrees(rot),
+      blendMode: BlendMode.Multiply,
+    });
+    canvas.width = canvas.height = 1;
   }
+  return doc.save({ updateFieldAppearances: false });
+}
+async function imageInk(n, mime) {
+  if (n.pages.length !== 1) throw Error("多頁圖片請手動匯出 PDF，筆跡已存");
+  let img = new Image();
+  img.src = n.src;
+  await img.decode();
+  let canvas = document.createElement("canvas");
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  let ctx = canvas.getContext("2d");
+  ctx.drawImage(img, 0, 0);
+  ctx.globalCompositeOperation = "multiply";
+  for (let s of n.pages[0]) draw(ctx, s);
+  let blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, 0.98));
+  if (blob?.type !== mime) throw Error("裝置不支援原圖格式，未覆寫");
+  return new Uint8Array(await blob.arrayBuffer());
+}
+async function mirror(note, out, folder, inkRemote) {
+  let n = structuredClone(note),
+    source = tree.get(n.source),
+    mime = source?.mimeType || "application/pdf";
+  if (n.source && !source) throw Error("範圍外文件只同步筆跡");
+  if (
+    source &&
+    !["application/pdf", "image/jpeg", "image/png", "image/webp"].includes(mime)
+  )
+    throw Error("Google 原生文件只同步筆跡");
+  if (
+    source &&
+    source.appProperties?.cnRev === n.rev &&
+    source.appProperties.cnNote === n.id
+  ) {
+    if (source.sha256Checksum !== source.appProperties.cnHash)
+      throw Error("原檔已變更，已停止覆寫");
+    return;
+  }
+  if (
+    !source &&
+    out?.appProperties.rev === n.rev &&
+    out.name === pdfName(n.name)
+  ) {
+    if (
+      out.appProperties.cnHash &&
+      out.sha256Checksum !== out.appProperties.cnHash
+    )
+      throw Error("雲端 PDF 已變更，停止覆寫");
+    return;
+  }
+  let hasInk =
+    n.pages.some((lines) => lines.length) || n.pages.length > n.original;
+  if (source && !hasInk && !source.appProperties?.cnNote) return;
+  if (source && !full) throw Error("請勾選允許雙向管理原檔，再重新授權");
+  let raw = n.src ? bytesFromSource(n) : null;
+  let originalHash = raw ? await digest(raw) : null;
+  let before = source?.appProperties?.cnHash || originalHash;
+  if (
+    source &&
+    (!raw ||
+      source.sha256Checksum !== before ||
+      (source.appProperties?.cnNote && source.appProperties.cnNote !== n.id))
+  )
+    throw Error("原檔已變更，已停止覆寫");
+  if (
+    source &&
+    source.appProperties?.cnBase &&
+    source.appProperties.cnBase !== originalHash
+  )
+    throw Error("底稿與備份不符");
+  let backupId = raw
+    ? await backup(
+        n,
+        folder,
+        raw,
+        originalHash,
+        n.src.slice(5, n.src.indexOf(";")),
+      )
+    : null;
+  let body;
+  if (!hasInk && source) body = raw;
+  else if (n.src.startsWith("data:application/pdf"))
+    body = await overlay(n, raw);
+  else if (source) body = await imageInk(n, mime);
+  else body = new Uint8Array((await renderPDF(n, null)).output("arraybuffer"));
+  if (note.rev !== n.rev) return;
+  let hash = await digest(body);
+  if (inkRemote?.id) {
+    let check = await (
+      await request(
+        root +
+          "files/" +
+          inkRemote.id +
+          "?supportsAllDrives=true&fields=trashed,appProperties",
+      )
+    ).json();
+    if (check.trashed || check.appProperties?.rev !== n.rev)
+      throw Error("筆記已有新版，請重新同步");
+  }
+  let meta = { mimeType: mime };
+  if (source) {
+    let live = await (
+      await request(
+        root +
+          "files/" +
+          encodeURIComponent(source.id) +
+          "?supportsAllDrives=true&fields=parents,mimeType,trashed,sha256Checksum,appProperties",
+      )
+    ).json();
+    if (
+      live.trashed ||
+      !live.parents?.includes(source.parent) ||
+      live.mimeType !== mime ||
+      live.sha256Checksum !== before
+    )
+      throw Error("原檔已變更，未覆寫");
+    meta.appProperties = {
+      cnNote: n.id,
+      cnRev: n.rev,
+      cnHash: hash,
+      cnBase: originalHash,
+      cnBackup: backupId,
+    };
+  } else {
+    meta.name = pdfName(n.name);
+    meta.appProperties = {
+      app: "cheyunote2",
+      kind: "pdf",
+      note: n.id,
+      rev: n.rev,
+      cnHash: hash,
+    };
+    if (
+      out?.appProperties.cnHash &&
+      out.sha256Checksum !== out.appProperties.cnHash
+    )
+      throw Error("雲端 PDF 已變更，未覆寫");
+    if (!out) meta.parents = [where(n)];
+  }
+  if (n.rev !== note.rev) return;
+  let result = await uploadContent(meta, body, source?.id || out?.id);
+  if (result.sha256Checksum !== hash)
+    throw Error("Drive 回傳的校驗值不符，請核對檔案");
 }
 async function sync() {
   if (managing || !ready || !token || busy || stroke || dirty) return false;
@@ -1028,11 +1361,18 @@ async function sync() {
       throw Error("同步資料夾已移除或無權寫入");
     tree.set(target, rootInfo);
     let { folder, outputs, files } = await scan();
-    let blocked = false;
+    let blocked = false,
+      errors = [];
     for (let f of files.filter((f) => f.appProperties.note)) {
       let { note: id, rev } = f.appProperties,
         n = scopeNotes().find((x) => x.id === id);
-      if (!n && !outputs.has(id)) continue;
+      if (
+        !n &&
+        f.appProperties.source &&
+        !outputs.has(id) &&
+        !tree.has(f.appProperties.source)
+      )
+        continue;
       if (n?.rev === rev) {
         if (n.synced !== rev) {
           n.synced = rev;
@@ -1041,12 +1381,14 @@ async function sync() {
         continue;
       }
       if (n?.synced === rev) continue;
-      if (n === current) {
+      if (n && n === current) {
         blocked = true;
         continue;
       }
       let incoming = await (
-        await request(root + "files/" + f.id + "?alt=media")
+        await request(
+          root + "files/" + f.id + "?alt=media&supportsAllDrives=true",
+        )
       ).json();
       if (
         incoming.id !== id ||
@@ -1054,7 +1396,7 @@ async function sync() {
         !Array.isArray(incoming.pages)
       )
         throw Error("請稍後再同步");
-      if (n === current) {
+      if (n && n === current) {
         blocked = true;
         continue;
       }
@@ -1079,39 +1421,43 @@ async function sync() {
     for (let n of scopeNotes()) {
       if (stroke) break;
       let remote = files.find((f) => f.appProperties.note === n.id);
-      if (!(await reconcile(n, remote, outputs.get(n.id)))) {
-        if (current === n) blocked = true;
-        continue;
+      try {
+        if (!(await reconcile(n, remote, outputs.get(n.id)))) {
+          if (current === n) blocked = true;
+          continue;
+        }
+        if (remote && remote.appProperties.rev !== n.synced) {
+          blocked = true;
+          continue;
+        }
+        if (!folder)
+          folder = (
+            await (
+              await request(root + "files?supportsAllDrives=true", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  name: "Cheyunote資料",
+                  parents: [target],
+                  mimeType: FOLDER,
+                  appProperties: { app: "cheyunote2", kind: "data" },
+                }),
+              })
+            ).json()
+          ).id;
+        if (!remote || n.synced !== n.rev) {
+          let { synced, ...copy } = n;
+          remote = await sendInk(copy, remote, folder);
+          n.synced = copy.rev;
+          await set(n.id, n);
+        }
+        let output = outputs.get(n.id);
+        if (n.synced === n.rev) await mirror(n, output, folder, remote);
+      } catch (e) {
+        errors.push(n.name + "：" + e.message);
       }
-      if (remote && remote.appProperties.rev !== n.synced) {
-        blocked = true;
-        continue;
-      }
-      if (!folder)
-        folder = (
-          await (
-            await request(root + "files?supportsAllDrives=true", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                name: "Cheyunote資料",
-                parents: [target],
-                mimeType: FOLDER,
-                appProperties: { app: "cheyunote2", kind: "data" },
-              }),
-            })
-          ).json()
-        ).id;
-      if (!remote || n.synced !== n.rev) {
-        let { synced, ...copy } = n;
-        await sendFile(copy, remote, folder, JSON.stringify(copy), "ink");
-        n.synced = copy.rev;
-        await set(n.id, n);
-      }
-      let output = outputs.get(n.id);
-      if (n.synced === n.rev && output?.appProperties.rev !== n.rev)
-        await mirror(n, output);
     }
+    if (errors.length) throw Error(errors[0]);
     status(
       blocked
         ? "雲端有更新，請返回筆記庫"

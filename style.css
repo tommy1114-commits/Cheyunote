@@ -416,3 +416,28 @@ dialog h2 {
     font-size: 13px;
   }
 }
+#desk {
+  touch-action: none;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+#desk[data-turn]::after {
+  content: attr(data-turn);
+  position: fixed;
+  bottom: 78px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  background: #145948;
+  color: white;
+  border-radius: 22px;
+  padding: 9px 18px;
+  white-space: nowrap;
+}
+#ratio {
+  min-width: 60px;
+  font-variant-numeric: tabular-nums;
+}
