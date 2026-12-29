@@ -310,7 +310,22 @@ const desk = $("#desk"),
 let pinch = null,
   pull = 0,
   multi = false,
+  activePen = false,
+  ignoreTouchUntil = 0,
   loading = false;
+for (const area of [$("#editor"), $("header")]) {
+  for (const type of ["selectstart", "contextmenu"])
+    area.addEventListener(type, (e) => {
+      if (current) e.preventDefault();
+    });
+  // A resting hand must not change tools or pages mid-stroke.
+  area.addEventListener("click", (e) => {
+    if (stroke) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+}
 function resetTouch() {
   points.clear();
   pinch = null;
@@ -352,6 +367,7 @@ function turn() {
 desk.addEventListener("pointerdown", (e) => {
   if (
     stroke ||
+    (e.pointerType === "touch" && performance.now() < ignoreTouchUntil) ||
     !current ||
     loading ||
     (e.pointerType !== "touch" && tool !== 3)
@@ -413,7 +429,14 @@ for (let type of ["pointerup", "pointercancel", "lostpointercapture"])
   desk.addEventListener(type, lift);
 for (let type of ["gesturestart", "gesturechange", "gestureend"])
   desk.addEventListener(type, (e) => e.preventDefault(), { passive: false });
-window.addEventListener("blur", resetTouch);
+function interruptInput() {
+  resetTouch();
+  finishStroke();
+}
+window.addEventListener("blur", interruptInput);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) interruptInput();
+});
 function scale() {
   let label = $("#ratio");
   if (label) label.textContent = Math.round(zoom * 100) + "%";
@@ -443,7 +466,7 @@ async function show(fromBelow = false) {
   loading = false;
   desk.scrollTop = fromBelow ? desk.scrollHeight : 0;
 }
-function draw(ctx, s) {
+function draw(ctx, s, start = 0) {
   ctx.save();
   ctx.scale(ctx.canvas.width / 800, ctx.canvas.width / 800);
   ctx.strokeStyle = s.color;
@@ -453,7 +476,8 @@ function draw(ctx, s) {
   let pts = s.pts;
   ctx.beginPath();
   ctx.moveTo(...pts[0]);
-  pts.forEach(([x, y, p], i) => {
+  for (let i = start; i < pts.length; i++) {
+    let [x, y, p] = pts[i];
     if (!s.high) {
       ctx.beginPath();
       ctx.lineWidth = s.width * p;
@@ -461,7 +485,7 @@ function draw(ctx, s) {
     }
     ctx.lineTo(x + 0.01, y);
     if (!s.high) ctx.stroke();
-  });
+  }
   if (s.high) ctx.stroke();
   ctx.restore();
 }
@@ -469,17 +493,17 @@ let lines = () => current.pages[page];
 function paint() {
   let ctx = ink.getContext("2d");
   ctx.clearRect(0, 0, ink.width, ink.height);
-  if (stroke && tool < 2) ctx.drawImage(cache, 0, 0);
+  if (stroke && tool === 1) ctx.drawImage(cache, 0, 0);
   else lines().forEach((s) => draw(ctx, s));
   if (stroke && tool < 2) draw(ctx, stroke);
 }
 function move(e) {
   if (!stroke || stroke.pointer !== e.pointerId) return;
-  let r = ink.getBoundingClientRect(),
+  let start = stroke.pts.length,
+    r = ink.getBoundingClientRect(),
     k = 800 / r.width;
-  for (let m of e.getCoalescedEvents?.().length
-    ? e.getCoalescedEvents()
-    : [e]) {
+  const samples = e.getCoalescedEvents?.();
+  for (let m of samples?.length ? samples : [e]) {
     let x = (m.clientX - r.left) * k,
       y = (m.clientY - r.top) * k;
     if (tool === 2) {
@@ -487,17 +511,35 @@ function move(e) {
         s.pts.some(([a, b]) => Math.hypot(x - a, y - b) < 14 + s.width / 2),
       );
       if (i >= 0) redo.push(lines().splice(i, 1)[0]);
-    } else
-      stroke.pts.push([x, y, m.pointerType === "pen" ? 0.55 + m.pressure : 1]);
+    } else {
+      const last = stroke.pts.at(-1);
+      if (last && last[0] === x && last[1] === y) continue;
+      const pressure = e.pointerType === "pen" ? 0.55 + m.pressure : 1;
+      stroke.pts.push([x, y, e.type === "pointerup" && last ? last[2] : pressure]);
+    }
   }
-  paint();
+  // Opaque ink can be appended. Highlighter needs a single translucent path.
+  if (tool === 0) draw(ink.getContext("2d"), stroke, start);
+  else paint();
 }
 ink.onpointerdown = (e) => {
-  if (tool === 3 || stroke || e.pointerType === "touch" || e.button !== 0)
+  if (
+    !current ||
+    current.paused ||
+    loading ||
+    tool === 3 ||
+    e.pointerType === "touch" ||
+    e.button !== 0
+  )
     return;
+  if (stroke && e.pointerType !== "pen") return;
+  e.preventDefault();
+  if (stroke) finishStroke();
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed) selection.removeAllRanges();
   resetTouch();
   ink.setPointerCapture(e.pointerId);
-  if (tool < 2) {
+  if (tool === 1) {
     cache.width = ink.width;
     cache.height = ink.height;
     cache.getContext("2d").drawImage(ink, 0, 0);
@@ -509,20 +551,25 @@ ink.onpointerdown = (e) => {
     width: sizes[tool],
     pts: [],
   };
+  activePen = e.pointerType === "pen";
   redo = [];
   move(e);
 };
 ink.onpointermove = move;
+function finishStroke(e) {
+  if (!stroke || (e && stroke.pointer !== e.pointerId)) return;
+  if (e?.type === "pointerup" && tool < 2) move(e);
+  if (activePen) ignoreTouchUntil = performance.now() + 200;
+  if (tool < 2) lines().push(stroke);
+  stroke = null;
+  save();
+  if (current.paused) return;
+  $("#undo").disabled = !lines().length;
+  $("#redo").disabled = !redo.length;
+}
 ink.onlostpointercapture =
   ink.onpointerup =
-  ink.onpointercancel =
-    (e) => {
-      if (!stroke || stroke.pointer !== e.pointerId) return;
-      if (tool < 2) lines().push(stroke);
-      stroke = null;
-      save();
-      toolbar();
-    };
+  ink.onpointercancel = finishStroke;
 function toolbar() {
   let bar = $("#bar"),
     foot = $("footer");
@@ -573,18 +620,22 @@ function toolbar() {
     range.oninput = () => (sizes[tool] = +range.value);
     bar.append(range);
   }
-  button(bar, "undo-2", "復原", () => {
+  let undoButton = button(bar, "undo-2", "復原", () => {
     redo.push(lines().pop());
     paint();
     save();
     toolbar();
-  }).disabled = !lines().length;
-  button(bar, "redo-2", "重做／還原擦除", () => {
+  });
+  undoButton.id = "undo";
+  undoButton.disabled = !lines().length;
+  let redoButton = button(bar, "redo-2", "重做／還原擦除", () => {
     lines().push(redo.pop());
     paint();
     save();
     toolbar();
-  }).disabled = !redo.length;
+  });
+  redoButton.id = "redo";
+  redoButton.disabled = !redo.length;
   button(foot, "chevron-left", "上一頁", () => {
     page--;
     show();

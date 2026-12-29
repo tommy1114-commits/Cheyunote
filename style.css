@@ -276,8 +276,6 @@ canvas {
   touch-action: none;
   mix-blend-mode: multiply;
   cursor: crosshair;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
 }
 @media (max-width: 720px) {
   section {
@@ -420,8 +418,10 @@ dialog h2 {
   touch-action: none;
   overscroll-behavior: contain;
   overflow-anchor: none;
-  user-select: none;
+}
+header, header *, #editor, #editor * {
   -webkit-user-select: none;
+  user-select: none;
   -webkit-touch-callout: none;
 }
 #desk[data-turn]::after {
