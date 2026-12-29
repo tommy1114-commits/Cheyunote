@@ -4,7 +4,7 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>Cheyunote · 手寫筆記</title>
-  <link rel="stylesheet" href="style.css?v=4.2" />
+  <link rel="stylesheet" href="style.css?v=4.3" />
   <header>
     <strong><i data-lucide="notebook-pen"></i>Cheyunote</strong
     ><button id="back" hidden aria-label="回筆記庫">
@@ -42,6 +42,9 @@
       <div id="sheet">
         <canvas id="base"></canvas
         ><canvas id="ink" aria-label="手寫區"></canvas>
+        <svg id="lasso" aria-hidden="true" preserveAspectRatio="none">
+          <path vector-effect="non-scaling-stroke" />
+        </svg>
       </div>
     </div>
     <footer></footer>
@@ -63,7 +66,7 @@
     </form>
   </dialog>
   <script src="vendor/lucide.min.js"></script>
-  <script type="module" src="app.js?v=4.2"></script>
+  <script type="module" src="app.js?v=4.3"></script>
 </html>
 
 

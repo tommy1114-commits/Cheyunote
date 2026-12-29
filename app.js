@@ -32,6 +32,7 @@ let notes = await values(),
   timer,
   busy = false,
   stroke,
+  undo = [],
   redo = [],
   pdf,
   epoch = 0,
@@ -250,6 +251,9 @@ async function openNote(n) {
 }
 $("#back").onclick = () => {
   resetTouch();
+  clearLasso();
+  undo = [];
+  redo = [];
   epoch++;
   current = null;
   setTimeout(sync, 200);
@@ -446,11 +450,13 @@ function scale() {
 window.onresize = scale;
 async function show(fromBelow = false) {
   resetTouch();
+  clearLasso();
   loading = true;
   let key = ++epoch;
   $("#bar").replaceChildren();
   $("footer").replaceChildren();
   stroke = null;
+  undo = [];
   redo = [];
   ink.style.pointerEvents = "none";
   let tmp = document.createElement("canvas");
@@ -458,6 +464,7 @@ async function show(fromBelow = false) {
   if (epoch !== key) return;
   base.width = ink.width = tmp.width;
   base.height = ink.height = tmp.height;
+  $("#lasso").setAttribute("viewBox", "0 0 800 " + (800 * ink.height / ink.width));
   base.getContext("2d").drawImage(tmp, 0, 0);
   ink.style.pointerEvents = current.paused ? "none" : "auto";
   scale();
@@ -490,6 +497,134 @@ function draw(ctx, s, start = 0) {
   ctx.restore();
 }
 let lines = () => current.pages[page];
+// Completed strokes are immutable. History shares their point arrays.
+function remember(before, erased = false) {
+  undo.push({ before, erased });
+  if (undo.length > 50) undo.shift();
+  redo = [];
+}
+function updateHistory() {
+  if (current.paused) return;
+  $("#undo").disabled = !undo.length && !lines().length;
+  $("#redo").disabled = !redo.length && !undo.at(-1)?.erased;
+}
+function restore(forward) {
+  clearLasso();
+  if (forward && redo.length) {
+    const action = redo.pop();
+    undo.push({ before: lines(), erased: action.erased });
+    current.pages[page] = action.after;
+  } else {
+    // Keep the existing restore-erasure shortcut and undo of saved strokes.
+    const action = undo.pop();
+    redo.push({ after: lines(), erased: action?.erased });
+    current.pages[page] = action?.before ?? lines().slice(0, -1);
+  }
+  paint();
+  save();
+  updateHistory();
+}
+
+const LASSO = 4, outline = $("#lasso path");
+let selected = null;
+function clearLasso() {
+  selected = null;
+  outline.removeAttribute("d");
+  outline.removeAttribute("transform");
+  const hint = $("#lassoHint");
+  if (hint) hint.textContent = "圈住手寫字";
+}
+function offsetPoints(pts, dx, dy) {
+  return pts.map(([x, y, p]) => [x + dx, y + dy, p]);
+}
+function selectInk(pts, moved = null) {
+  clearLasso();
+  if (pts.length < 3) return;
+  const d = "M" + pts.map(([x, y]) => x + "," + y).join("L") + "Z";
+  const path = new Path2D(d), ctx = ink.getContext("2d");
+  const items = new Set();
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const s of moved ?? lines()) {
+    if (!moved) {
+      // A stray intersection with a neighbouring letter shouldn't pick it up.
+      let inside = 0;
+      for (const [x, y] of s.pts)
+        if (ctx.isPointInPath(path, x, y)) inside++;
+      if (inside <= s.pts.length / 2) continue;
+    }
+    items.add(s);
+    for (const [x, y, p] of s.pts) {
+      const radius = s.width * (s.high ? 1 : p) / 2;
+      left = Math.min(left, x - radius);
+      top = Math.min(top, y - radius);
+      right = Math.max(right, x + radius);
+      bottom = Math.max(bottom, y + radius);
+    }
+  }
+  if (!items.size) {
+    $("#lassoHint").textContent = "沒圈到，請再圈一次";
+    return;
+  }
+  selected = { pts, path, items, left, top, right, bottom };
+  outline.setAttribute("d", d);
+  $("#lassoHint").textContent = "圈內拖移，點外取消";
+}
+function trackLasso(e) {
+  const r = ink.getBoundingClientRect(), k = 800 / r.width;
+  const x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k;
+  const ctx = ink.getContext("2d");
+  if (e.type === "pointerdown") {
+    if (selected && ctx.isPointInPath(selected.path, x, y)) {
+      stroke.origin = [x, y];
+      cache.width = ink.width;
+      cache.height = ink.height;
+      const bg = cache.getContext("2d");
+      for (const s of lines()) if (!selected.items.has(s)) draw(bg, s);
+    } else clearLasso();
+  }
+  if (!stroke.origin) {
+    const last = stroke.pts.at(-1);
+    if (last && Math.hypot(x - last[0], y - last[1]) < k * 2) return;
+    stroke.pts.push([x, y]);
+    outline.setAttribute("d", "M" + stroke.pts.join("L"));
+    return;
+  }
+  const { left, top, right, bottom, items } = selected;
+  const clamp = (v, lo, hi) => Math.max(Math.min(0, lo), Math.min(Math.max(0, hi), v));
+  const dx = stroke.dx = clamp(x - stroke.origin[0], -left, 800 - right);
+  const dy = stroke.dy = clamp(y - stroke.origin[1], -top, 800 * ink.height / ink.width - bottom);
+  outline.setAttribute("transform", "translate(" + dx + " " + dy + ")");
+  ctx.clearRect(0, 0, ink.width, ink.height);
+  ctx.drawImage(cache, 0, 0);
+  ctx.save();
+  ctx.translate(dx * ink.width / 800, dy * ink.width / 800);
+  for (const s of items) draw(ctx, s);
+  ctx.restore();
+}
+function finishLasso(e) {
+  if (e?.type !== "pointerup" || current.paused) {
+    clearLasso();
+    paint();
+    return;
+  }
+  trackLasso(e);
+  if (!stroke.origin) return selectInk(stroke.pts);
+  const { dx, dy } = stroke;
+  if (dx || dy) {
+    remember(lines());
+    const moved = [];
+    current.pages[page] = lines().map((s) => {
+      if (!selected.items.has(s)) return s;
+      const copy = { ...s, pts: offsetPoints(s.pts, dx, dy) };
+      moved.push(copy);
+      return copy;
+    });
+    save();
+    updateHistory();
+    selectInk(offsetPoints(selected.pts, dx, dy), moved);
+  }
+  paint();
+}
 function paint() {
   let ctx = ink.getContext("2d");
   ctx.clearRect(0, 0, ink.width, ink.height);
@@ -499,6 +634,7 @@ function paint() {
 }
 function move(e) {
   if (!stroke || stroke.pointer !== e.pointerId) return;
+  if (tool === LASSO) return trackLasso(e);
   let start = stroke.pts.length,
     r = ink.getBoundingClientRect(),
     k = 800 / r.width;
@@ -510,7 +646,7 @@ function move(e) {
       let i = lines().findLastIndex((s) =>
         s.pts.some(([a, b]) => Math.hypot(x - a, y - b) < 14 + s.width / 2),
       );
-      if (i >= 0) redo.push(lines().splice(i, 1)[0]);
+      if (i >= 0) lines().splice(i, 1);
     } else {
       const last = stroke.pts.at(-1);
       if (last && last[0] === x && last[1] === y) continue;
@@ -552,7 +688,7 @@ ink.onpointerdown = (e) => {
     pts: [],
   };
   activePen = e.pointerType === "pen";
-  redo = [];
+  if (tool === 2) stroke.before = lines().slice();
   move(e);
 };
 ink.onpointermove = move;
@@ -560,12 +696,20 @@ function finishStroke(e) {
   if (!stroke || (e && stroke.pointer !== e.pointerId)) return;
   if (e?.type === "pointerup" && tool < 2) move(e);
   if (activePen) ignoreTouchUntil = performance.now() + 200;
-  if (tool < 2) lines().push(stroke);
+  if (tool === LASSO) {
+    finishLasso(e);
+    stroke = null;
+    return;
+  }
+  if (tool < 2) {
+    remember(lines().slice());
+    lines().push(stroke);
+  } else if (stroke.before.length !== lines().length) {
+    remember(stroke.before, true);
+  }
   stroke = null;
   save();
-  if (current.paused) return;
-  $("#undo").disabled = !lines().length;
-  $("#redo").disabled = !redo.length;
+  updateHistory();
 }
 ink.onlostpointercapture =
   ink.onpointerup =
@@ -575,12 +719,13 @@ function toolbar() {
     foot = $("footer");
   bar.replaceChildren();
   foot.replaceChildren();
-  ["pen-tool", "highlighter", "eraser", "hand"].forEach((ic, i) =>
+  ["pen-tool", "highlighter", "eraser", "hand", "lasso"].forEach((ic, i) =>
     button(
       bar,
       ic,
-      ["筆", "螢光筆", "整筆擦除", "移動畫面"][i],
+      ["筆", "螢光筆", "整筆擦除", "移動畫面", "套索"][i],
       () => {
+        clearLasso();
         tool = i;
         toolbar();
       },
@@ -620,22 +765,15 @@ function toolbar() {
     range.oninput = () => (sizes[tool] = +range.value);
     bar.append(range);
   }
-  let undoButton = button(bar, "undo-2", "復原", () => {
-    redo.push(lines().pop());
-    paint();
-    save();
-    toolbar();
-  });
-  undoButton.id = "undo";
-  undoButton.disabled = !lines().length;
-  let redoButton = button(bar, "redo-2", "重做／還原擦除", () => {
-    lines().push(redo.pop());
-    paint();
-    save();
-    toolbar();
-  });
-  redoButton.id = "redo";
-  redoButton.disabled = !redo.length;
+  button(bar, "undo-2", "復原", () => restore(false)).id = "undo";
+  button(bar, "redo-2", "重做／還原擦除", () => restore(true)).id = "redo";
+  updateHistory();
+  if (tool === LASSO) {
+    const hint = document.createElement("span");
+    hint.id = "lassoHint";
+    hint.textContent = "圈住手寫字";
+    bar.append(hint);
+  }
   button(foot, "chevron-left", "上一頁", () => {
     page--;
     show();
