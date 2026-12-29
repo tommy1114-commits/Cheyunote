@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Cheyunote · 手寫筆記</title>
+  <link rel="stylesheet" href="style.css" />
+  <header>
+    <strong><i data-lucide="notebook-pen"></i>Cheyunote</strong
+    ><button id="back" hidden aria-label="回筆記庫">
+      <i data-lucide="arrow-left"></i></button
+    ><b id="title"></b><span role="status" id="state">僅存本機</span
+    ><button id="cloud"><i data-lucide="cloud"></i>Google Drive</button>
+  </header>
+  <main id="home">
+    <section>
+      <h1>我的筆記</h1>
+      <button id="pick"><i data-lucide="hard-drive"></i>從 Drive 開啟</button
+      ><button id="upload"><i data-lucide="upload"></i>匯入</button
+      ><button class="primary" id="add">
+        <i data-lucide="plus"></i>新增筆記
+      </button>
+    </section>
+    <section class="tools">
+      <button id="all" class="on">全部</button
+      ><button id="fav"><i data-lucide="star"></i>收藏</button
+      ><input
+        id="search"
+        type="search"
+        placeholder="搜尋筆記…"
+        aria-label="搜尋筆記"
+      /><select id="sort" aria-label="排序">
+        <option>最近修改</option>
+        <option>名稱</option>
+      </select>
+    </section>
+    <div id="books"></div>
+  </main>
+  <div id="editor" hidden>
+    <nav id="bar"></nav>
+    <div id="desk">
+      <div id="sheet">
+        <canvas id="base"></canvas
+        ><canvas id="ink" aria-label="手寫區"></canvas>
+      </div>
+    </div>
+    <footer></footer>
+  </div>
+  <input
+    hidden
+    type="file"
+    id="file"
+    accept="application/pdf,image/jpeg,image/png,image/webp"
+  />
+  <dialog>
+    <form method="dialog">
+      <h2></h2>
+      <div id="fields"></div>
+      <section>
+        <button value="ok" class="primary">確定</button
+        ><button value="cancel" formnovalidate>關閉</button>
+      </section>
+    </form>
+  </dialog>
+  <script src="vendor/lucide.min.js"></script>
+  <script type="module" src="app.js"></script>
+</html>
