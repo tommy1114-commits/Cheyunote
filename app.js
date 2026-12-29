@@ -148,14 +148,45 @@ $("#all").onclick = $("#fav").onclick = (e) => {
   library();
 };
 $("#sort").onchange = $("#search").oninput = library;
-async function save(n = current) {
+// IndexedDB clones the entire document, including any embedded PDF.
+// Mark each revision immediately, but share one write across a burst of ink.
+const unsaved = new Map();
+let pendingInk = null, quietTimer, checkpointTimer;
+function save(n = current, batch = false) {
   n.time = Date.now();
   n.rev = uid();
+  unsaved.set(n.id, n.rev);
   dirty = true;
-  status("儲存中");
+  if ($("#state").textContent !== "儲存中") status("儲存中");
+  if (batch) {
+    if (pendingInk && pendingInk !== n) flushInk();
+    if (!pendingInk) checkpointTimer = setTimeout(flushInk, 1500);
+    pendingInk = n;
+    clearTimeout(quietTimer);
+    quietTimer = setTimeout(() => {
+      if (!stroke) flushInk();
+    }, 320);
+    return;
+  }
+  if (pendingInk === n) return flushInk();
+  return persist(n);
+}
+function flushInk() {
+  if (!pendingInk) return;
+  clearTimeout(quietTimer);
+  clearTimeout(checkpointTimer);
+  const n = pendingInk;
+  pendingInk = null;
+  return persist(n);
+}
+async function persist(n) {
+  const rev = n.rev;
   try {
     await set(n.id, n);
-    dirty = false;
+    if (unsaved.get(n.id) !== rev) return;
+    unsaved.delete(n.id);
+    dirty = unsaved.size > 0;
+    if (dirty) return;
     status(token ? "等待同步" : "已存本機");
     clearTimeout(timer);
     if (token) timer = setTimeout(sync, 2000);
@@ -250,6 +281,7 @@ async function openNote(n) {
   }
 }
 $("#back").onclick = () => {
+  flushInk();
   resetTouch();
   clearLasso();
   undo = [];
@@ -436,8 +468,10 @@ for (let type of ["gesturestart", "gesturechange", "gestureend"])
 function interruptInput() {
   resetTouch();
   finishStroke();
+  flushInk();
 }
 window.addEventListener("blur", interruptInput);
+window.addEventListener("pagehide", interruptInput);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) interruptInput();
 });
@@ -449,6 +483,7 @@ function scale() {
 }
 window.onresize = scale;
 async function show(fromBelow = false) {
+  flushInk();
   resetTouch();
   clearLasso();
   loading = true;
@@ -638,7 +673,7 @@ function move(e) {
   let start = stroke.pts.length,
     r = ink.getBoundingClientRect(),
     k = 800 / r.width;
-  const samples = e.getCoalescedEvents?.();
+  const samples = e.type === "pointermove" && e.getCoalescedEvents?.();
   for (let m of samples?.length ? samples : [e]) {
     let x = (m.clientX - r.left) * k,
       y = (m.clientY - r.top) * k;
@@ -650,7 +685,7 @@ function move(e) {
     } else {
       const last = stroke.pts.at(-1);
       if (last && last[0] === x && last[1] === y) continue;
-      const pressure = e.pointerType === "pen" ? 0.55 + m.pressure : 1;
+      const pressure = e.pointerType === "pen" ? 0.55 + (m.pressure ?? 0.5) : 1;
       stroke.pts.push([x, y, e.type === "pointerup" && last ? last[2] : pressure]);
     }
   }
@@ -658,23 +693,31 @@ function move(e) {
   if (tool === 0) draw(ink.getContext("2d"), stroke, start);
   else paint();
 }
-ink.onpointerdown = (e) => {
+let stylusTouch = null;
+function beginStroke(e, fromTouch = false) {
   if (
     !current ||
     current.paused ||
     loading ||
     tool === 3 ||
     e.pointerType === "touch" ||
-    e.button !== 0
+    (e.button !== 0 && !(e.pointerType === "pen" && e.button === -1 && (e.buttons & 1)))
   )
     return;
   if (stroke && e.pointerType !== "pen") return;
-  e.preventDefault();
+  if (!fromTouch) e.preventDefault();
   if (stroke) finishStroke();
   const selection = window.getSelection();
   if (selection && !selection.isCollapsed) selection.removeAllRanges();
   resetTouch();
-  ink.setPointerCapture(e.pointerId);
+  if (!fromTouch) {
+    try {
+      ink.setPointerCapture(e.pointerId);
+    } catch (error) {
+      // A very short contact may already have ended when capture is requested.
+      if (error.name !== "NotFoundError") throw error;
+    }
+  }
   if (tool === 1) {
     cache.width = ink.width;
     cache.height = ink.height;
@@ -690,10 +733,18 @@ ink.onpointerdown = (e) => {
   activePen = e.pointerType === "pen";
   if (tool === 2) stroke.before = lines().slice();
   move(e);
+}
+ink.onpointerdown = (e) => {
+  if (stylusTouch !== null && stroke?.pointer === -1) {
+    e.preventDefault();
+    return;
+  }
+  beginStroke(e);
 };
 ink.onpointermove = move;
 function finishStroke(e) {
   if (!stroke || (e && stroke.pointer !== e.pointerId)) return;
+  stylusTouch = null;
   if (e?.type === "pointerup" && tool < 2) move(e);
   if (activePen) ignoreTouchUntil = performance.now() + 200;
   if (tool === LASSO) {
@@ -708,12 +759,43 @@ function finishStroke(e) {
     remember(stroke.before, true);
   }
   stroke = null;
-  save();
+  save(current, tool < 2);
   updateHistory();
 }
-ink.onlostpointercapture =
-  ink.onpointerup =
-  ink.onpointercancel = finishStroke;
+ink.onlostpointercapture = (e) => {
+  if (!ink.hasPointerCapture(e.pointerId)) finishStroke(e);
+};
+ink.onpointerup = ink.onpointercancel = finishStroke;
+
+// Safari may deliver both streams. Only use stylus touches to fill gaps,
+// never treat a finger as ink or start a second stroke for one contact.
+const stylusEvents = {
+  touchstart: "pointerdown", touchmove: "pointermove",
+  touchend: "pointerup", touchcancel: "pointercancel",
+};
+function stylusInput(event) {
+  if (!current || current.paused || loading || tool >= 2) return;
+  for (const t of event.changedTouches) {
+    if (t.touchType !== "stylus") continue;
+    if (event.cancelable) event.preventDefault();
+    const type = stylusEvents[event.type];
+    const sample = {
+      type, pointerId: -1, pointerType: "pen", button: 0,
+      clientX: t.clientX, clientY: t.clientY, pressure: t.force || 0.5,
+    };
+    if (type === "pointerdown") {
+      if (!stroke || !activePen || stylusTouch !== null) beginStroke(sample, true);
+      stylusTouch = t.identifier;
+    } else if (stylusTouch === t.identifier && stroke) {
+      sample.pointerId = stroke.pointer;
+      if (type === "pointermove") {
+        if (stroke.pointer === -1) move(sample);
+      } else finishStroke(sample);
+    }
+  }
+}
+for (const type of Object.keys(stylusEvents))
+  ink.addEventListener(type, stylusInput, { passive: false });
 function toolbar() {
   let bar = $("#bar"),
     foot = $("footer");
