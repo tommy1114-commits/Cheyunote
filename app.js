@@ -42,8 +42,34 @@ const palettes = [
   ["#dce6fc", "#92b6dc", "#4b77a4"],
   ["#efe2fa", "#b7a2d9", "#746599"],
 ];
+const opening = new Set();
+function hasWriting(n) {
+  return n.pages.length > n.original || n.pages.some((p) => p.length);
+}
+function chooseNotes(items, remoteIds) {
+  let winners = new Map();
+  for (let n of items) {
+    if (!n.source) continue;
+    let owner = tree.get(n.source)?.appProperties?.cnNote;
+    let rank = (x) =>
+      Number(x.id === owner) * 32 +
+      Number(remoteIds ? remoteIds.has(x.id) : !x.paused) * 16 +
+      Number(hasWriting(x)) * 8 +
+      Number(!!x.synced) * 4 +
+      Number(!!x.star);
+    let prev = winners.get(n.source);
+    if (
+      !prev ||
+      rank(n) > rank(prev) ||
+      (rank(n) === rank(prev) &&
+        (n.time > prev.time || (n.time === prev.time && n.id < prev.id)))
+    )
+      winners.set(n.source, n);
+  }
+  return items.filter((n) => !n.source || winners.get(n.source) === n);
+}
 function library() {
-  let list = scopeNotes()
+  let list = chooseNotes(scopeNotes())
     .filter((n) => !!n.paused === paused)
     .filter(
       (n) =>
@@ -56,8 +82,21 @@ function library() {
     );
   let el = $("#books");
   el.replaceChildren();
+  let chosen = new Set(chooseNotes(scopeNotes()));
+  let extra = scopeNotes().filter(
+    (n) => n.source && hasWriting(n) && !chosen.has(n),
+  );
+  if (paused)
+    list.push(
+      ...extra.map((n) => ({
+        ...n,
+        paused: true,
+        name: n.name + "（其他版本）",
+      })),
+    );
   pauseBtn.lastChild.textContent =
-    "暫存 " + scopeNotes().filter((x) => x.paused).length;
+    "暫存 " +
+    (chooseNotes(scopeNotes()).filter((x) => x.paused).length + extra.length);
   if (!browse() && !list.length)
     el.textContent = notes.length
       ? "沒有符合的筆記"
@@ -792,6 +831,9 @@ function editButtons(el, n, f) {
     async () => {
       if (!available()) return;
       let folder = f?.mimeType === FOLDER;
+      let related = f
+        ? scopeNotes().filter((x) => x.source === f.id).length
+        : 0;
       let message = folder
         ? "整個資料夾及其中所有內容（含未顯示的檔案）會移至 Google Drive 垃圾桶。"
         : f
@@ -800,7 +842,11 @@ function editButtons(el, n, f) {
       if (
         !(await modal(
           "刪除「" + name + "」？",
-          message + "本機保留暫存副本。",
+          message +
+            (related > 1
+              ? "此操作會影響同一原檔的 " + related + " 份紀錄。"
+              : "") +
+            "本機保留暫存副本。",
           "移至垃圾桶",
         ))
       )
@@ -960,10 +1006,23 @@ function browse() {
   return count;
 }
 async function importDrive(f) {
+  if (opening.has(f.id)) return;
+  if (busy) {
+    status("同步中，請稍後開啟");
+    return;
+  }
+  opening.add(f.id);
+  let startSpace = target;
+  status("開啟中…");
   try {
-    let old = scopeNotes().find((n) => !n.paused && n.source === f.id);
+    let old = chooseNotes(scopeNotes()).find(
+      (n) => !n.paused && n.source === f.id,
+    );
     f = tree.get(f.id) || f;
-    if (old) return openNote(old);
+    if (old) {
+      status("已開啟本機筆記");
+      return openNote(old);
+    }
     if (f.appProperties?.cnNote)
       throw Error("此檔已含筆跡，請先同步或還原對應的筆記資料，避免重複疊印");
     if (+f.size > 20 * 1024 * 1024 && !f.mimeType.includes("google-apps"))
@@ -977,6 +1036,7 @@ async function importDrive(f) {
           ? "/export?mimeType=application%2Fpdf"
           : "?alt=media&supportsAllDrives=true"),
     );
+    if (startSpace !== target) return;
     await ingest(
       new Blob([await res.blob()], {
         type: native ? "application/pdf" : f.mimeType,
@@ -985,7 +1045,10 @@ async function importDrive(f) {
       f.id,
     );
   } catch (err) {
+    status("開啟失敗");
     alert("無法開啟 " + err.message);
+  } finally {
+    opening.delete(f.id);
   }
 }
 const folderField =
@@ -1252,7 +1315,7 @@ async function mirror(note, out, folder, inkRemote) {
   }
   let hasInk =
     n.pages.some((lines) => lines.length) || n.pages.length > n.original;
-  if (source && !hasInk && !source.appProperties?.cnNote) return;
+  if (source && !hasInk && source.appProperties?.cnNote !== n.id) return;
   if (source && !full) throw Error("請勾選允許雙向管理原檔，再重新授權");
   let raw = n.src ? bytesFromSource(n) : null;
   let originalHash = raw ? await digest(raw) : null;
@@ -1345,7 +1408,8 @@ async function mirror(note, out, folder, inkRemote) {
     throw Error("Drive 回傳的校驗值不符，請核對檔案");
 }
 async function sync() {
-  if (managing || !ready || !token || busy || stroke || dirty) return false;
+  if (opening.size || managing || !ready || !token || busy || stroke || dirty)
+    return false;
   busy = true;
   status("同步中…");
   try {
@@ -1418,7 +1482,11 @@ async function sync() {
       else notes.push(incoming);
       await set(id, incoming);
     }
-    for (let n of scopeNotes()) {
+    let primary = chooseNotes(
+      scopeNotes(),
+      new Set(files.map((f) => f.appProperties.note)),
+    );
+    for (let n of primary) {
       if (stroke) break;
       let remote = files.find((f) => f.appProperties.note === n.id);
       try {
@@ -1461,7 +1529,7 @@ async function sync() {
     status(
       blocked
         ? "雲端有更新，請返回筆記庫"
-        : scopeNotes().some((n) => !n.paused && n.synced !== n.rev)
+        : primary.some((n) => !n.paused && n.synced !== n.rev)
           ? "等待同步"
           : "已同步",
     );
