@@ -373,3 +373,46 @@ dialog {
   max-height: 90dvh;
   overflow-y: auto;
 }
+.actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 7px;
+  align-items: center;
+  font-size: 13px;
+  color: #576861;
+}
+.actions button {
+  min-width: 44px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  background: white;
+}
+.actions button:last-child {
+  margin-left: auto;
+  color: #a02f31;
+}
+.tile {
+  min-width: 0;
+}
+.tile > button {
+  width: 100%;
+}
+#full {
+  width: 22px;
+  vertical-align: middle;
+  margin: 0 8px 0 0;
+}
+main section {
+  flex-wrap: wrap;
+}
+dialog h2 {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .tools button {
+    padding: 0 6px;
+  }
+  .actions button {
+    font-size: 13px;
+  }
+}

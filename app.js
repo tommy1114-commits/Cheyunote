@@ -44,9 +44,10 @@ const palettes = [
 ];
 function library() {
   let list = scopeNotes()
+    .filter((n) => !!n.paused === paused)
     .filter(
       (n) =>
-        (favorites || where(n) === here) &&
+        (paused || favorites || where(n) === here) &&
         (!favorites || n.star) &&
         n.name.toLowerCase().includes($("#search").value.toLowerCase()),
     )
@@ -55,6 +56,8 @@ function library() {
     );
   let el = $("#books");
   el.replaceChildren();
+  pauseBtn.lastChild.textContent =
+    "暫存 " + scopeNotes().filter((x) => x.paused).length;
   if (!browse() && !list.length)
     el.textContent = notes.length
       ? "沒有符合的筆記"
@@ -80,21 +83,25 @@ function library() {
     s.textContent =
       n.pages.length + " 頁 · " + new Date(n.time).toLocaleDateString("zh-TW");
     b.append(s);
-    button(
-      a,
-      "star",
-      "收藏 " + n.name,
-      () => {
-        n.star = !n.star;
-        save(n);
-        library();
-      },
-      n.star,
-    ).classList.add("star");
+    if (!n.paused)
+      button(
+        a,
+        "star",
+        "收藏 " + n.name,
+        () => {
+          n.star = !n.star;
+          save(n);
+          library();
+        },
+        n.star,
+      ).classList.add("star");
+    editButtons(a, n, tree.get(n.source));
   }
   icons();
 }
 $("#all").onclick = $("#fav").onclick = (e) => {
+  paused = false;
+  pauseBtn.classList.remove("on");
   favorites = e.currentTarget.id === "fav";
   $("#fav").classList.toggle("on", favorites);
   $("#all").classList.toggle("on", !favorites);
@@ -125,6 +132,7 @@ function create(name, paper = 0, src = "", count = 1, source = "") {
     paper,
     src,
     source,
+    external: !!source && !tree.has(source),
     color: notes.length % 4,
     pages: Array.from({ length: count }, () => []),
     original: count,
@@ -274,7 +282,7 @@ async function show() {
   base.width = ink.width = tmp.width;
   base.height = ink.height = tmp.height;
   base.getContext("2d").drawImage(tmp, 0, 0);
-  ink.style.pointerEvents = "auto";
+  ink.style.pointerEvents = current.paused ? "none" : "auto";
   scale();
   paint();
   toolbar();
@@ -441,6 +449,10 @@ function toolbar() {
       scale();
     });
   button(foot, "download", "匯出 PDF", exportPDF, false, "PDF");
+  if (current.paused) {
+    bar.textContent = "暫存副本 · 唯讀";
+    foot.querySelector('[title="加頁"]').disabled = true;
+  }
   icons();
 }
 async function exportPDF() {
@@ -494,7 +506,12 @@ async function request(url, opt = {}) {
     token = "";
     throw Error("請重新連線");
   }
-  if (!r.ok) throw Error("Drive " + r.status);
+  if (!r.ok)
+    throw Error(
+      r.status === 403
+        ? "Drive 403，請確認雙向管理權限及檔案擁有權"
+        : "Drive " + r.status,
+    );
   return r;
 }
 const DEFAULT = "1SE1CHA_m6BPARXlphYxk2OOVYEeyzuAM",
@@ -510,6 +527,259 @@ const where = (n) =>
 let nav = document.createElement("section");
 nav.className = "path";
 $("#books").before(nav);
+let managing = false,
+  paused = false,
+  full = false;
+const pauseBtn = button(
+  $(".tools"),
+  "archive",
+  "暫停同步的副本",
+  () => {
+    paused = !paused;
+    favorites = false;
+    $("#fav").classList.remove("on");
+    pauseBtn.classList.toggle("on", paused);
+    library();
+  },
+  false,
+  "暫存",
+);
+$(".tools").insertBefore(pauseBtn, $("#search"));
+let createDir = button(
+  $("#home section"),
+  "folder-plus",
+  "新增資料夾",
+  makeFolder,
+  false,
+  "新增資料夾",
+);
+$("#home section").insertBefore(createDir, $("#add"));
+function available() {
+  if (managing || busy || dirty) {
+    alert("正在同步，請稍後再試");
+    return false;
+  }
+  if (!ready || !token) {
+    alert("請先按 Google Drive 登入並同步");
+    return false;
+  }
+  return true;
+}
+async function mutate(fn) {
+  if (!available()) return;
+  managing = true;
+  status("處理中…");
+  try {
+    await fn();
+  } catch (e) {
+    alert("操作未完全完成，請核對 Drive。" + e.message);
+  } finally {
+    managing = false;
+    await sync();
+  }
+}
+async function makeFolder() {
+  if (!available()) return;
+  let parent = here;
+  if (
+    !(await modal(
+      "新增資料夾",
+      '<label>名稱<input required id="dirname" maxlength="120" autofocus></label>',
+      "建立",
+    ))
+  )
+    return;
+  let name = $("#dirname").value.trim();
+  if (!name || !tree.has(parent)) return;
+  await mutate(async () => {
+    await request(root + "files?supportsAllDrives=true", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ parents: [parent], name, mimeType: FOLDER }),
+    });
+    $("#search").value = "";
+    paused = false;
+    pauseBtn.classList.remove("on");
+    $("#all").click();
+  });
+}
+async function patch(f, fields, to) {
+  let q = new URLSearchParams({ supportsAllDrives: true });
+  if (to && to !== f.parent) {
+    q.set("addParents", to);
+    q.set("removeParents", f.parent);
+  }
+  await request(root + "files/" + encodeURIComponent(f.id) + "?" + q, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(fields),
+  });
+}
+function pathOf(f, exclude) {
+  let result = [];
+  while (f) {
+    if (f.id === exclude) return "";
+    result.unshift(f.name);
+    f = tree.get(f.parent);
+  }
+  return result.join(" / ");
+}
+function editButtons(el, n, f) {
+  let name = n?.name || f.name;
+  let row = document.createElement("div");
+  row.className = "actions";
+  el.append(row);
+  if (n?.paused) {
+    row.textContent = "已暫停 · 僅供查看及匯出";
+    return;
+  }
+  button(row, "folder-pen", "改名或移動 " + name, async () => {
+    if (!available()) return;
+    let origin = f?.parent || where(n);
+    let done = modal(
+      "改名或移動",
+      '<label>名稱<input required maxlength="200" id="rename"></label><label>移至<select id="dest"></select></label>',
+      "儲存",
+    );
+    $("#rename").value = name;
+    for (let dir of tree.values())
+      if (dir.mimeType === FOLDER) {
+        let path = pathOf(dir, f?.id);
+        if (path)
+          $("#dest").add(new Option(path, dir.id, false, dir.id === origin));
+      }
+    if (!(await done)) return;
+    let value = $("#rename").value.trim(),
+      dest = $("#dest").value;
+    if (!value || !tree.has(dest)) return;
+    await mutate(async () => {
+      if (f) await patch(f, { name: value }, dest);
+      if (n && !f) {
+        let out = (await scan()).outputs.get(n.id);
+        if (out) await patch(out, { name: pdfName(value) }, dest);
+        n.dir = dest;
+        n.name = value;
+        await save(n);
+      }
+    });
+  });
+  button(
+    row,
+    "trash-2",
+    "刪除 " + name,
+    async () => {
+      if (!available()) return;
+      let folder = f?.mimeType === FOLDER;
+      let message = folder
+        ? "整個資料夾及其中所有內容（含未顯示的檔案）會移至 Google Drive 垃圾桶。"
+        : f
+          ? "將 Drive 原檔、關聯筆記與手寫版 PDF 移至垃圾桶。"
+          : "將筆記與手寫版 PDF 移至垃圾桶。";
+      if (
+        !(await modal(
+          "刪除「" + name + "」？",
+          message + "本機保留暫存副本。",
+          "移至垃圾桶",
+        ))
+      )
+        return;
+      await mutate(async () => {
+        let latest = await scan();
+        if (
+          n &&
+          latest.files.some(
+            (x) =>
+              x.appProperties.note === n.id && x.appProperties.rev !== n.synced,
+          )
+        )
+          throw Error("其他裝置已更新筆記，請先重新整理");
+        if (f) {
+          let live = await (
+            await request(
+              root +
+                "files/" +
+                encodeURIComponent(f.id) +
+                "?supportsAllDrives=true&fields=name,parents,trashed",
+            )
+          ).json();
+          if (
+            live.trashed ||
+            live.name !== f.name ||
+            !live.parents?.includes(f.parent)
+          )
+            throw Error("文件已變更，請重新確認");
+          await patch(f, { trashed: true });
+        }
+        for (let item of scopeNotes().filter(
+          (x) => x === n || (f && x.source === f.id),
+        )) {
+          item.paused = true;
+          await set(item.id, item);
+          let out = latest.outputs.get(item.id),
+            inkFile = latest.files.find(
+              (x) => x.appProperties.note === item.id,
+            );
+          if (out) await patch(out, { trashed: true });
+          if (inkFile) await patch(inkFile, { trashed: true });
+        }
+      });
+    },
+    false,
+    "刪除",
+  );
+}
+const pdfName = (name) =>
+  name.replace(/\.(pdf|png|jpe?g|webp)$/i, "") + "_手寫版.pdf";
+async function reconcile(n, remote, out) {
+  let source = tree.get(n.source);
+  let missingSource = n.source && !n.external && !source;
+  let missing =
+    (!remote && (n.synced || n.paused)) ||
+    missingSource ||
+    (!out && remote) ||
+    (!source && !out && n.dir && n.dir !== target && !tree.has(n.dir));
+  if (missing) {
+    if (missingSource && out && n !== current && valid(n.source) && !n.paused) {
+      let info = await request(
+        root +
+          "files/" +
+          encodeURIComponent(n.source) +
+          "?supportsAllDrives=true&fields=trashed",
+      )
+        .then((r) => r.json())
+        .catch(() => null);
+      if (info?.trashed) await patch(out, { trashed: true });
+    }
+    if (!n.paused) {
+      n.paused = true;
+      await set(n.id, n);
+      if (n === current) {
+        ink.style.pointerEvents = "none";
+        toolbar();
+      }
+    }
+    return false;
+  }
+  if (n.paused) {
+    delete n.paused;
+    await set(n.id, n);
+  }
+  if (n !== current && n.synced === n.rev) {
+    let dir = source?.parent || out?.parent || n.dir;
+    let name = source?.name || n.name;
+    if (!source && out && out.name !== pdfName(n.name) && !n.external)
+      name = out.name.replace(/(_手寫版)?\.pdf$/i, "");
+    if (n.name !== name || n.dir !== dir) {
+      n.name = name;
+      n.dir = dir;
+      await set(n.id, n);
+    }
+    if (source && out && (out.parent !== dir || out.name !== pdfName(name)))
+      await patch(out, { name: pdfName(name) }, dir);
+  }
+  return true;
+}
+
 function browse() {
   nav.replaceChildren();
   let path = [],
@@ -531,6 +801,11 @@ function browse() {
       dir.id === here,
       dir.name,
     );
+  if (paused) {
+    nav.textContent =
+      "雲端缺少檔案或已移出範圍。副本不會重新上傳，可開啟匯出 PDF。";
+    return 0;
+  }
   if (favorites) return 0;
   let count = 0;
   for (let f of tree.values()) {
@@ -545,11 +820,14 @@ function browse() {
       (!/^(application\/pdf|image\/(jpeg|png|webp)|application\/vnd\.google-apps\.(document|spreadsheet|presentation))$/.test(
         f.mimeType,
       ) ||
-        scopeNotes().some((n) => n.source === f.id))
+        scopeNotes().some((n) => !n.paused && n.source === f.id))
     )
       continue;
+    let tile = document.createElement("div");
+    tile.className = "tile";
+    $("#books").append(tile);
     let b = button(
-      $("#books"),
+      tile,
       folder ? "folder" : "file-down",
       f.name,
       () => {
@@ -562,13 +840,14 @@ function browse() {
       f.name,
     );
     b.className = folder ? "folder" : "document";
+    editButtons(tile, null, f);
     count++;
   }
   return count;
 }
 async function importDrive(f) {
   try {
-    let old = scopeNotes().find((n) => n.source === f.id);
+    let old = scopeNotes().find((n) => !n.paused && n.source === f.id);
     if (old) return openNote(old);
     if (+f.size > 20 * 1024 * 1024 && !f.mimeType.includes("google-apps"))
       throw Error("超過 20 MB");
@@ -593,8 +872,9 @@ async function importDrive(f) {
   }
 }
 const folderField =
-  '<label>同步資料夾網址或 ID<input required id="folder"></label><p>將要求 Drive 全碟唯讀權限以列出文件。筆記及手寫版 PDF 會寫入指定資料夾，擁有存取權的人可能看得到。切換資料夾會切換筆記庫。</p>';
+  '<label>同步資料夾網址或 ID<input required id="folder"></label><p>預設讀取全碟及管理 App 檔案。</p><label><input id="full" type="checkbox">允許雙向管理原檔（Google 會授予整個 Drive 讀寫權，程式只管理同步範圍內的原檔）</label><p>筆記及手寫版 PDF 會寫入指定資料夾，擁有存取權的人可能看得到。切換資料夾會切換筆記庫。</p>';
 function fillFolder() {
+  $("#full").checked = full || localStorage.cheyuFull === "1";
   $("#folder").value = "https://drive.google.com/drive/folders/" + target;
 }
 async function chooseFolder() {
@@ -732,15 +1012,27 @@ async function mirror(n, existing) {
   }
 }
 async function sync() {
-  if (!ready || !token || busy || stroke || dirty) return false;
+  if (managing || !ready || !token || busy || stroke || dirty) return false;
   busy = true;
   status("同步中…");
   try {
+    let rootInfo = await (
+      await request(
+        root +
+          "files/" +
+          target +
+          "?supportsAllDrives=true&fields=id,name,mimeType,trashed,capabilities(canAddChildren)",
+      )
+    ).json();
+    if (rootInfo.trashed || !rootInfo.capabilities?.canAddChildren)
+      throw Error("同步資料夾已移除或無權寫入");
+    tree.set(target, rootInfo);
     let { folder, outputs, files } = await scan();
     let blocked = false;
     for (let f of files.filter((f) => f.appProperties.note)) {
       let { note: id, rev } = f.appProperties,
         n = scopeNotes().find((x) => x.id === id);
+      if (!n && !outputs.has(id)) continue;
       if (n?.rev === rev) {
         if (n.synced !== rev) {
           n.synced = rev;
@@ -766,10 +1058,11 @@ async function sync() {
         blocked = true;
         continue;
       }
-      if (n && n.synced !== n.rev) {
+      if (n && !n.paused && n.synced !== n.rev) {
         let copy = {
           ...n,
           id: uid(),
+          source: "",
           synced: null,
           name: n.name + "（本機衝突副本）",
           rev: uid(),
@@ -786,6 +1079,10 @@ async function sync() {
     for (let n of scopeNotes()) {
       if (stroke) break;
       let remote = files.find((f) => f.appProperties.note === n.id);
+      if (!(await reconcile(n, remote, outputs.get(n.id)))) {
+        if (current === n) blocked = true;
+        continue;
+      }
       if (remote && remote.appProperties.rev !== n.synced) {
         blocked = true;
         continue;
@@ -818,7 +1115,7 @@ async function sync() {
     status(
       blocked
         ? "雲端有更新，請返回筆記庫"
-        : scopeNotes().some((n) => n.synced !== n.rev)
+        : scopeNotes().some((n) => !n.paused && n.synced !== n.rev)
           ? "等待同步"
           : "已同步",
     );
@@ -850,6 +1147,13 @@ async function connect(pick = false) {
       );
       fillFolder();
       if (await pending) {
+        if ($("#full").checked !== full) {
+          localStorage.cheyuFull = $("#full").checked ? "1" : "0";
+          token = "";
+          ready = false;
+          status("請重新登入");
+          return connect(pick);
+        }
         if (busy || !(await chooseFolder())) return;
         if ($("#newKey").value.trim())
           apiKey = localStorage.cheyuPicker = $("#newKey").value.trim();
@@ -871,16 +1175,26 @@ async function connect(pick = false) {
     if (!(await dialog)) return;
     client = localStorage.cheyuClient = $("#cid").value.trim();
     apiKey = localStorage.cheyuPicker = $("#key").value.trim();
+    full = $("#full").checked;
+    localStorage.cheyuFull = full ? "1" : "0";
+    let access = full ? "https://www.googleapis.com/auth/drive" : scope;
     google.accounts.oauth2
       .initTokenClient({
         client_id: client,
-        scope,
+        scope: access,
         include_granted_scopes: false,
-        error_callback: () => status("登入未完成"),
+        error_callback: (e) =>
+          status(
+            e.type === "popup_failed_to_open"
+              ? "請允許登入彈窗"
+              : e.type === "popup_closed"
+                ? "登入視窗已關閉"
+                : "登入未完成",
+          ),
         callback: async (r) => {
           if (
             !r.access_token ||
-            !google.accounts.oauth2.hasGrantedAllScopes(r, ...scope.split(" "))
+            !google.accounts.oauth2.hasGrantedAllScopes(r, ...access.split(" "))
           ) {
             status("未授權");
             return;
