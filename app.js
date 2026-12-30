@@ -838,22 +838,36 @@ $("#file").onchange = async (e) => {
     }
   e.target.value = "";
 };
-async function openNote(n) {
+async function openNote(n, place = {}) {
+  resetTouch();
+  clearLasso();
+  loading = true;
+  linkLayer.replaceChildren();
   let log = visited();
   log[n.id] = Date.now();
   localStorage.setItem("cheyuRecent5", JSON.stringify(log));
   document.body.classList.remove("drawer");
 
+  const reusePDF = current === n ? pdf : null;
   current = n;
-  page = 0;
-  zoom = 1;
+  backLabel();
+  page = Math.min(place.page || 0, n.pages.length - 1);
+  zoom = place.zoom || 1;
   $("#home").hidden = true;
   $("#editor").hidden = $("#back").hidden = false;
   $("#title").textContent = n.name;
   pdf = null;
   try {
-    if (n.src.startsWith("data:application/pdf")) pdf = await readPDF(n.src);
-    if (current === n) await show();
+    const doc = n.src.startsWith("data:application/pdf")
+      ? reusePDF || (await readPDF(n.src))
+      : null;
+    if (current !== n) return;
+    pdf = doc;
+    await show();
+    if (current === n) {
+      desk.scrollTop = place.y || 0;
+      desk.scrollLeft = place.x || 0;
+    }
   } catch {
     alert("無法讀取文件");
     $("#back").click();
@@ -866,6 +880,17 @@ $("#back").onclick = () => {
   undo = [];
   redo = [];
   epoch++;
+  while (trail.length) {
+    let place = trail.pop(),
+      parent = activeTarget(place.id);
+    if (parent) {
+      tool = place.tool;
+      openNote(parent, place);
+      return;
+    }
+  }
+  backLabel();
+  linkLayer.replaceChildren();
   current = null;
   drawRail();
   setTimeout(wake, 200);
@@ -958,6 +983,359 @@ let axis = null;
 const desk = $("#desk"),
   sheet = $("#sheet"),
   points = new Map();
+// Internal links belong to the selected strokes, so copying a history snapshot
+// also captures the link. Coordinates are always relative to the unzoomed page.
+const trail = [],
+  linkLayer = document.createElement("div");
+linkLayer.id = "noteLinks";
+sheet.append(linkLayer);
+let tapLink = null;
+const activeTarget = (id) => scopeNotes().find((n) => n.id === id && !n.paused);
+function renderLinks() {
+  linkLayer.replaceChildren();
+  if (!current) return;
+  const groups = new Map();
+  for (const s of lines()) {
+    if (!s.link?.group) continue;
+    let g = groups.get(s.link.group);
+    if (!g) {
+      g = {
+        link: s.link,
+        l: Infinity,
+        r: -Infinity,
+        t: Infinity,
+        b: -Infinity,
+      };
+      groups.set(s.link.group, g);
+    }
+    for (const [x, y] of s.pts) {
+      g.l = Math.min(g.l, x);
+      g.r = Math.max(g.r, x);
+      g.t = Math.min(g.t, y);
+      g.b = Math.max(g.b, y);
+    }
+  }
+  const h = (800 * ink.height) / ink.width;
+  for (const { link, l, r, t, b } of groups.values()) {
+    if (!Number.isFinite(l)) continue;
+    const dest = activeTarget(link.target);
+    let area = document.createElement("div");
+    area.className = "linkedText";
+    area.style.left = l / 8 + "%";
+    area.style.top = (t * 100) / h + "%";
+    area.style.width = Math.max(10, r - l) / 8 + "%";
+    area.style.height = (Math.max(8, b - t) * 100) / h + "%";
+    area.link = link;
+    linkLayer.append(area);
+    let label = dest
+      ? "開啟 " + dest.name + " 第 " + (link.page + 1) + " 頁"
+      : "連結筆記目前無法開啟";
+    let btn = button(linkLayer, "link-2", label, () => follow(link));
+    if (link.target === current.id) {
+      btn.classList.add("pageLink");
+      btn.append(String(link.page + 1));
+    }
+    btn.style.left = "clamp(0px, " + r / 8 + "% , 100% - 44px)";
+    btn.style.top =
+      "clamp(0px, " + ((b + t) * 50) / h + "% - 22px , 100% - 44px)";
+    if (r > 735)
+      btn.style.top = "clamp(0px, " + (b * 100) / h + "% , 100% - 44px)";
+    if (!dest) btn.classList.add("missing");
+  }
+  if (groups.size) icons();
+}
+function tapCandidate(e) {
+  if (e.pointerType !== "touch" && tool !== 3) return null;
+  for (const element of linkLayer.querySelectorAll(".linkedText")) {
+    const box = element.getBoundingClientRect();
+    if (
+      e.clientX >= box.left - 5 &&
+      e.clientX <= box.right + 5 &&
+      e.clientY >= box.top - 6 &&
+      e.clientY <= box.bottom + 6
+    )
+      return {
+        link: element.link,
+        x: e.clientX,
+        y: e.clientY,
+        time: performance.now(),
+      };
+  }
+  return null;
+}
+function backLabel() {
+  const parent = trail.at(-1),
+    b = $("#back");
+  const same = parent?.id === current?.id;
+  b.title = parent
+    ? same
+      ? "返回第 " + (parent.page + 1) + " 頁"
+      : "返回 " + parent.name
+    : "回筆記庫";
+  b.setAttribute("aria-label", b.title);
+  $("#returnLabel").textContent = parent ? b.title : "";
+}
+function follow(link) {
+  if (stroke || loading || !current) return;
+  let dest = activeTarget(link.target);
+  if (!dest || !dest.pages[link.page])
+    return alert(
+      "找不到連結的筆記或頁面。請先同步，或用套索圈選文字後修改連結。",
+    );
+  trail.push({
+    id: current.id,
+    name: current.name,
+    page,
+    zoom,
+    x: desk.scrollLeft,
+    y: desk.scrollTop,
+    tool,
+  });
+  if (trail.length > 25) trail.shift();
+  flushInk();
+  tool = 0;
+  openNote(dest, { page: link.page });
+}
+// Internal clipboard holds only a snapshot of ink, never an entire notebook.
+let inkClip = null;
+function captureSelection() {
+  const { left, top, right, bottom, items } = selected;
+  const strokes = lines()
+    .filter((s) => items.has(s))
+    .map((s) => ({
+      color: s.color,
+      width: s.width,
+      high: s.high,
+      pts: offsetPoints(s.pts, -left, -top),
+    }));
+  return {
+    strokes,
+    w: Math.max(1, right - left),
+    h: Math.max(1, bottom - top),
+  };
+}
+function pasteControl() {
+  const b = $("#pasteInk");
+  if (!b) return;
+  b.hidden = !inkClip || current.paused;
+}
+async function copySelection() {
+  if (!selected || stroke || current.paused || loading) return;
+  const owner = current,
+    sourcePage = page,
+    clip = captureSelection();
+  const wait = modal(
+    "複製手寫內容",
+    '<div id="copyOptions"><label><input type="radio" name="copyMode" value="plain" checked>一般複製</label><p>在這一頁、其他頁或另一本筆記按「貼上」。只複製筆跡。</p><label><input type="radio" name="copyMode" value="toc">複製到目錄</label><p id="tocInfo"></p></div><label id="tocChoice" hidden>目錄頁<select id="tocPage"></select></label>',
+    "複製",
+  );
+  const mode = $('input[value="toc"]'),
+    dest = $("#tocPage");
+  owner.pages.forEach((_, i) => {
+    if (i !== sourcePage) dest.add(new Option("第 " + (i + 1) + " 頁", i));
+  });
+  mode.disabled = !dest.options.length;
+  $("#tocInfo").textContent = mode.disabled
+    ? "請先加頁，才能複製到其他頁。"
+    : "自動加上連回第 " + (sourcePage + 1) + " 頁的連結。";
+  $("#copyOptions").onchange = () => {
+    $("#tocChoice").hidden = !mode.checked;
+    $("dialog .primary").textContent = mode.checked ? "複製並前往目錄" : "複製";
+  };
+  if (!(await wait) || owner !== current || page !== sourcePage) return;
+  if (!mode.checked) {
+    inkClip = clip;
+    clearLasso();
+    pasteControl();
+    $("#pasteInk").scrollIntoView({ block: "nearest", inline: "nearest" });
+    $("#pasteInk").focus({ preventScroll: true });
+    return;
+  }
+  const index = Number(dest.value);
+  if (!owner.pages[index] || index === sourcePage) return;
+  page = index;
+  zoom = 1;
+  desk.scrollLeft = 0;
+  await show();
+  if (owner !== current || page !== index || owner.paused) return;
+  insertClip(clip, { target: owner.id, page: sourcePage, group: uid() });
+}
+function insertClip(clip, link = null) {
+  if (!clip || !current || stroke || loading || current.paused) return;
+  const H = (800 * ink.height) / ink.width;
+  const factor = Math.min(
+    1,
+    (link ? 620 : 740) / clip.w,
+    Math.max(1, H - 60) / clip.h,
+    link ? 68 / clip.h : 1,
+  );
+  const w = clip.w * factor,
+    h = clip.h * factor;
+  let x, y;
+  if (link) {
+    x = 64;
+    const intervals = [];
+    for (const s of lines()) {
+      let lo = Infinity,
+        hi = -Infinity;
+      for (const [, py] of s.pts) {
+        lo = Math.min(lo, py - s.width);
+        hi = Math.max(hi, py + s.width);
+      }
+      intervals.push([lo, hi]);
+    }
+    intervals.sort((a, b) => a[0] - b[0]);
+    y = 55;
+    for (const [lo, hi] of intervals) {
+      if (y + h + 20 < lo) break;
+      if (hi + 20 >= y) y = hi + 36;
+    }
+    if (y + h + 24 > H) {
+      inkClip = clip;
+      pasteControl();
+      alert(
+        "目錄頁沒有足夠的空白列，未加入項目。已保留一般複本，請回來源頁改選另一個目錄頁。",
+      );
+      return;
+    }
+  } else {
+    const r = desk.getBoundingClientRect(),
+      spot = anchor(r.left + r.width / 2, r.top + r.height / 2);
+    x = Math.max(12, Math.min(788 - w, spot.u * 800 - w / 2 + 16));
+    y = Math.max(12, Math.min(H - h - 12, spot.v * H - h / 2 + 24));
+  }
+  const copies = clip.strokes.map((s) => ({
+    ...s,
+    width: s.width * factor,
+    pts: s.pts.map(([a, b, p]) => [x + a * factor, y + b * factor, p]),
+    ...(link ? { link } : {}),
+  }));
+  flushInk();
+  remember(lines());
+  current.pages[page] = [...lines(), ...copies];
+  tool = LASSO;
+  clearLasso();
+  toolbar();
+  paint();
+  selectInk(
+    [
+      [x - 6, y - 6],
+      [x + w + 6, y - 6],
+      [x + w + 6, y + h + 6],
+      [x - 6, y + h + 6],
+    ],
+    copies,
+  );
+  save();
+  if (link)
+    desk.scrollTop = Math.max(
+      0,
+      ((y + h / 2) * ink.clientWidth) / 800 - desk.clientHeight / 2,
+    );
+}
+
+async function linkSelection() {
+  if (!selected || stroke || current.paused) return;
+  const owner = current,
+    selection = selected,
+    existing = [...selected.items].find((s) => s.link)?.link;
+  const choices = chooseNotes(scopeNotes())
+    .filter((n) => n !== owner && !n.paused)
+    .sort((a, b) => b.time - a.time);
+  if (owner.pages.length > 1) choices.unshift(owner);
+  const wait = modal(
+    existing ? "編輯連結" : "連結筆記",
+    '<label>連結到<select id="destination"></select></label><label id="newLabel">新筆記名稱<input id="newTitle" maxlength="80" placeholder="例如：嘉義一日遊" required></label><label id="pageLabel">開啟頁面<select id="destPage"></select></label><p class="hint" id="linkInfo"></p>',
+    "建立並開啟",
+  );
+  let dest = $("#destination"),
+    name = $("#newTitle"),
+    num = $("#destPage");
+  dest.add(new Option("＋ 新增筆記", "new"));
+  for (const n of choices) {
+    const dir = tree.get(where(n))?.name;
+    dest.add(
+      new Option(
+        n === owner
+          ? "這本筆記 · " + n.name
+          : n.name + (dir ? " · " + dir : "") + " · " + n.pages.length + " 頁",
+        n.id,
+      ),
+    );
+  }
+  if (existing) {
+    dest.add(new Option("移除連結，保留手寫內容", "unlink"));
+    dest.value = choices.some((n) => n.id === existing.target)
+      ? existing.target
+      : "unlink";
+  }
+  dest.onchange = () => {
+    const newNote = dest.value === "new",
+      remove = dest.value === "unlink",
+      n = choices.find((n) => n.id === dest.value);
+    $("#newLabel").hidden = name.disabled = !newNote;
+    $("#pageLabel").hidden = !n;
+    num.replaceChildren();
+    if (n)
+      n.pages.forEach(
+        (_, i) =>
+          (n !== owner || i !== page) &&
+          num.add(
+            new Option(
+              "第 " + (i + 1) + " 頁",
+              i,
+              false,
+              n.id === existing?.target && i === existing.page,
+            ),
+          ),
+      );
+    $("#linkInfo").textContent = remove
+      ? "只移除圈選筆畫的連結，不會刪除筆記。"
+      : newNote
+        ? "新筆記將放在同一個資料夾。"
+        : "點一下連結文字就能跳到指定頁面。";
+    $("dialog .primary").textContent = remove
+      ? "移除連結"
+      : newNote
+        ? "建立並開啟"
+        : "連結並開啟";
+  };
+  dest.onchange();
+  if (!(await wait) || current !== owner || selected !== selection) return;
+  if (dest.value === "unlink") {
+    editSelection(({ link, ...s }) => s);
+    clearLasso();
+    return;
+  }
+  let id = dest.value,
+    p = Number(num.value) || 0;
+  if (id === "new") {
+    const title = name.value.trim();
+    if (!title) return alert("請輸入筆記名稱");
+    const note = {
+      space: target,
+      dir: tree.get(owner.source)?.parent || owner.dir || target,
+      id: uid(),
+      name: title,
+      paper: owner.src ? 0 : owner.paper,
+      src: "",
+      source: "",
+      external: false,
+      color: 4 + (notes.length % 6),
+      pages: [[]],
+      original: 1,
+    };
+    await save(note);
+    if (unsaved.has(note.id)) return alert("新筆記儲存失敗，未建立連結。");
+    notes.push(note);
+    id = note.id;
+  }
+  const link = { group: uid(), target: id, page: p };
+  if (!activeTarget(id)) return alert("筆記已變更，請重新選擇。");
+  editSelection((s) => ({ ...s, link }));
+  follow(link);
+}
+
 let pinch = null,
   pull = 0,
   multi = false,
@@ -983,6 +1361,7 @@ for (const area of [$("#editor"), $("header")]) {
 }
 function resetTouch() {
   points.clear();
+  tapLink = null;
   axis = null;
   pinch = null;
   pull = 0;
@@ -1029,6 +1408,8 @@ desk.addEventListener("pointerdown", (e) => {
     (e.pointerType !== "touch" && tool !== 3)
   )
     return;
+  if (e.target.closest("#noteLinks button")) return;
+  tapLink = points.size ? null : tapCandidate(e);
   desk.setPointerCapture(e.pointerId);
   points.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (points.size === 2) {
@@ -1042,6 +1423,8 @@ desk.addEventListener("pointerdown", (e) => {
 desk.addEventListener("pointermove", (e) => {
   let old = points.get(e.pointerId);
   if (!old || stroke) return;
+  if (tapLink && Math.hypot(e.clientX - tapLink.x, e.clientY - tapLink.y) > 9)
+    tapLink = null;
   points.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (points.size === 2 && pinch) {
     let p = pair();
@@ -1080,7 +1463,19 @@ function lift(e) {
   }
   if (points.size) return;
   let horizontal = axis === "x";
+  const tap =
+    !multi &&
+    e.type === "pointerup" &&
+    tapLink &&
+    performance.now() - tapLink.time < 500 &&
+    Math.hypot(e.clientX - tapLink.x, e.clientY - tapLink.y) < 10
+      ? tapLink.link
+      : null;
   resetTouch();
+  if (tap) {
+    follow(tap);
+    return;
+  }
   if (step) {
     page += step;
     if (horizontal) desk.scrollLeft = 0;
@@ -1168,7 +1563,8 @@ function remember(before, erased = false) {
   if (undo.length > 50) undo.shift();
   redo = [];
 }
-function updateHistory() {
+function updateHistory(redraw = true) {
+  if (redraw) renderLinks();
   if (current.paused) return;
   $("#undo").disabled = !undo.length && !lines().length;
   $("#redo").disabled = !redo.length && !undo.at(-1)?.erased;
@@ -1196,6 +1592,8 @@ let selected = null;
 function clearLasso() {
   closePalette();
   selected = null;
+  if ($("#linkSelection")) $("#linkSelection").disabled = true;
+  if ($("#copyInk")) $("#copyInk").disabled = true;
   if (tool === LASSO) updateColorButton();
   outline.removeAttribute("d");
   outline.removeAttribute("transform");
@@ -1238,7 +1636,13 @@ function selectInk(pts, moved = null) {
   }
   selected = { pts, path, items, left, top, right, bottom };
   outline.setAttribute("d", d);
-  $("#lassoHint").textContent = "點色盤改色，圈內拖移";
+  $("#lassoHint").textContent = "圈內拖移或改色";
+  let linkBtn = $("#linkSelection");
+  linkBtn.disabled = false;
+  $("#copyInk").disabled = false;
+  linkBtn.querySelector("span").textContent = [...items].some((s) => s.link)
+    ? "編輯連結"
+    : "連結筆記";
   updateColorButton();
 }
 function editSelection(change, pts = selected.pts) {
@@ -1415,7 +1819,7 @@ function finishStroke(e) {
   }
   stroke = null;
   save(current, tool < 2);
-  updateHistory();
+  updateHistory(tool === 2);
 }
 ink.onlostpointercapture = (e) => {
   if (!ink.hasPointerCapture(e.pointerId)) finishStroke(e);
@@ -1612,8 +2016,25 @@ function toolbar() {
     const hint = document.createElement("span");
     hint.id = "lassoHint";
     hint.textContent = "圈住手寫字";
+    const linkBtn = button(bar, "link-2", "連結筆記", linkSelection);
+    linkBtn.innerHTML += "<span>連結筆記</span>";
+    linkBtn.disabled = !selected;
+    linkBtn.id = "linkSelection";
+    const copy = button(bar, "copy", "複製", copySelection, false, "複製");
+    copy.id = "copyInk";
+    copy.disabled = !selected;
     bar.append(hint);
   }
+  let paste = button(
+    foot,
+    "clipboard",
+    "貼上",
+    () => insertClip(inkClip),
+    false,
+    "貼上",
+  );
+  paste.id = "pasteInk";
+  pasteControl();
   button(foot, "chevron-left", "上一頁", () => {
     page--;
     show();
@@ -2117,6 +2538,7 @@ async function chooseFolder() {
     )
   )
     return false;
+  if (target !== id) inkClip = null;
   if (target !== id || !ready) {
     here = id;
     tree.clear();
@@ -2697,6 +3119,7 @@ async function connect(pick = false) {
 }
 document.addEventListener("click", (e) => {
   if (e.target.id === "disconnect" && !busy) {
+    inkClip = null;
     localStorage.removeItem(prefKey);
     sessionStorage.removeItem(attemptKey);
     expires = 0;

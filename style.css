@@ -1357,3 +1357,137 @@ body:has(#home:not([hidden])) #state:before {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+
+#returnLabel:empty {
+  display: none;
+}
+#returnLabel {
+  max-width: 18vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  color: var(--green);
+}
+#noteLinks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.linkedText {
+  position: absolute;
+  box-shadow: 0 4px 0 -2px #0c8a7e;
+  border-radius: 2px;
+}
+#noteLinks button {
+  pointer-events: auto;
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: #006357;
+}
+#noteLinks button svg {
+  border-radius: 50%;
+  background: #d9f6ef;
+  width: 29px;
+  height: 29px;
+  padding: 5px;
+  border: 1px solid #6abbac;
+}
+#noteLinks button:hover svg {
+  color: #fff;
+  background: #09665b;
+}
+#noteLinks .missing svg {
+  color: #904b22;
+  background: #ffebe4;
+}
+#bar #linkSelection {
+  background: var(--green);
+  color: white;
+  gap: 5px;
+}
+#destination,
+#destPage {
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+@media (max-width: 730px) {
+  #returnLabel {
+    display: none;
+  }
+  #bar:has(#linkSelection) {
+    max-width: 360px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  #bar:has(#linkSelection) #lassoHint {
+    max-width: none;
+  }
+  #rail {
+    top: 72px;
+  }
+  #editor:has(.quick) #rail,
+  #editor:has(#linkSelection) #rail {
+    top: 110px;
+  }
+}
+
+#copyOptions label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-weight: 650;
+}
+#copyOptions input {
+  margin: 0;
+  width: 20px;
+  min-height: 24px;
+  accent-color: var(--green);
+}
+#copyOptions p {
+  margin: 0 0 12px 30px;
+  color: #485f70;
+  font-size: 14px;
+  line-height: 1.55;
+}
+#bar #copyInk,
+#pasteInk {
+  color: #075e56;
+  background: #def4ef;
+  gap: 5px;
+}
+#noteLinks button.pageLink {
+  gap: 2px;
+  font-weight: 700;
+  color: #05584e;
+  font-size: 12px;
+  background: linear-gradient(
+    transparent 8px,
+    #ddf6ef 8px 36px,
+    transparent 36px
+  );
+}
+#noteLinks .pageLink svg {
+  height: 20px;
+  width: 17px;
+  padding: 0;
+  border: 0;
+}
+@media (max-width: 900px) {
+  #bar:has(#copyInk) #lassoHint {
+    display: none;
+  }
+}
+@media (max-width: 540px) {
+  #pasteInk {
+    position: fixed;
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    right: 12px;
+    border: 1px solid #9bccc6;
+    box-shadow: 0 2px 9px #164f681a;
+  }
+}
