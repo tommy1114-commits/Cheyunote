@@ -4,7 +4,7 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>Cheyunote · 手寫筆記</title>
-  <link rel="stylesheet" href="style.css?v=5.4" />
+  <link rel="stylesheet" href="style.css?v=5.6" />
   <meta name="apple-mobile-web-app-title" content="Cheyunote" />
   <link rel="apple-touch-icon" sizes="167x167" href="icons/cheyu-167.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="icons/cheyu-180.png" />
@@ -84,6 +84,7 @@
     <aside id="rail" aria-label="切換頁面"></aside>
 
     <nav id="bar"></nav>
+    <div id="journalBar" hidden></div>
     <div id="inkPalette" role="group" aria-label="筆跡顏色" hidden>
       <div id="swatches"></div>
       <label>自訂顏色<input type="color" id="customInk" /></label>
@@ -97,6 +98,7 @@
         </svg>
       </div>
     </div>
+    <div id="quarters" role="group" aria-label="快速定位" hidden></div>
     <footer></footer>
   </div>
   <input
@@ -115,6 +117,26 @@
       </section>
     </form>
   </dialog>
+  <dialog id="journalIndex" aria-labelledby="journalName">
+    <div class="journalRow">
+      <h2 id="journalName"></h2>
+      <button id="closeIndex" aria-label="關閉目錄"><i data-lucide="x"></i></button>
+    </div>
+    <div class="journalRow">
+      <div class="journalTabs">
+        <button id="calendarTab">月曆</button><button id="listTab">清單</button>
+      </div>
+      <button id="indexNew" class="primary">＋ 新增日記</button>
+    </div>
+    <div class="journalRow" id="monthControls">
+      <button id="monthBack" aria-label="上個月"><i data-lucide="chevron-left"></i></button>
+      <span id="monthName" aria-live="polite"></span>
+      <button id="monthNext" aria-label="下個月"><i data-lucide="chevron-right"></i></button>
+      <button id="thisMonth">本月</button>
+    </div>
+    <div id="journalDays"></div>
+    <p class="hint" id="indexHint"></p>
+  </dialog>
   <script src="vendor/lucide.min.js"></script>
-  <script type="module" src="app.js?v=5.4"></script>
+  <script type="module" src="app.js?v=5.6"></script>
 </html>

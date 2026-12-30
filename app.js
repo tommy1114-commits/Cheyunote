@@ -716,7 +716,7 @@ $("#pages").onclick = () => {
   localStorage.cheyuRail = r.hidden ? "off" : "on";
   $("#pages").setAttribute("aria-expanded", !r.hidden);
   drawRail();
-  scale();
+  resizeView();
 };
 $("#export").onclick = () => {
   if (current && !loading) exportPDF();
@@ -873,7 +873,8 @@ function library() {
     b.append(c, label);
     let s = document.createElement("small");
     s.textContent =
-      n.pages.length + " 頁 · " + new Date(n.time).toLocaleDateString("zh-TW");
+      (n.diary ? "日記 · " + Object.keys(n.diary.days).length + " 天" : n.pages.length + " 頁") +
+      " · " + new Date(n.time).toLocaleDateString("zh-TW");
     b.append(s);
     actions(a, n, tree.get(n.source));
   }
@@ -950,7 +951,7 @@ async function persist(n) {
     status("儲存失敗，請匯出");
   }
 }
-function create(name, paper = 0, src = "", count = 1, source = "") {
+function create(name, paper = 0, src = "", count = 1, source = "", diary = null) {
   let n = {
     space: target,
     dir: here,
@@ -964,21 +965,225 @@ function create(name, paper = 0, src = "", count = 1, source = "") {
     pages: Array.from({ length: count }, () => []),
     original: count,
   };
+  if (diary) n.diary = diary;
   notes.push(n);
   save(n);
-  openNote(n);
+  openNote(n, { page: 0 });
 }
 $("#add").onclick = async () => {
   const pending = modal(
     "新增筆記",
-    '<label>筆記名稱<input autofocus required maxlength="80" id="name" placeholder="例如：日語練習"></label><label>紙張<select id="paper"><option>橫線</option><option>方格</option><option>空白</option></select></label>' +
+    '<label>筆記名稱<input autofocus required maxlength="80" id="name" placeholder="例如：日語練習"></label>' +
+    '<div class="journalRow"><label>範本<select id="template"><option value="note">一般筆記</option><option value="diary">日記本</option></select></label><label>紙張<select id="paper"><option>橫線</option><option>方格</option><option>空白</option></select></label></div>' +
+    '<div id="diaryOptions" class="journalRow" hidden><label>第一篇日期<input id="firstDate" type="date" min="0001-01-01" max="9999-12-31" disabled required></label><label>日期格式<select id="dateStyle"><option value="zh">年、月、日</option><option value="short">年 / 月 / 日</option></select></label></div>' +
       coverSelector,
     "開始書寫",
   );
   fillCovers(4 + (notes.length % illustrated.length));
-  if (await pending)
-    create($("#name").value.trim() || "未命名", $("#paper").selectedIndex);
+  $("#firstDate").value = localDay();
+  $("#template").onchange = () => {
+    $("#diaryOptions").hidden = $("#firstDate").disabled = $("#template").value !== "diary";
+  };
+  if (!(await pending)) return;
+  const diary = $("#template").value === "diary"
+    ? { format: $("#dateStyle").value, days: { [$("#firstDate").value]: { pages: [0] } } }
+    : null;
+  create($("#name").value.trim() || "未命名", $("#paper").selectedIndex, "", 1, "", diary);
 };
+// Dates are local calendar days, never UTC instants. The index links to
+// logical page IDs, so moving a thumbnail does not change the destination.
+const weekdays = "日一二三四五六";
+const indexDialog = $("#journalIndex");
+let monthCursor, listMode = false;
+function localDay(d = new Date()) {
+  return [String(d.getFullYear()).padStart(4, "0"),
+    String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+}
+function dateLabel(n, day) {
+  const [y, m, d] = day.split("-");
+  const weekday = weekdays[new Date(day + "T12:00:00").getDay()];
+  return (n.diary.format === "short" ? [y, m, d].join("/") : y + "年" + +m + "月" + +d + "日") +
+    " 星期" + weekday;
+}
+function entryAt(n, p) {
+  if (!n.diary) return;
+  const id = logical(n, p);
+  return Object.keys(n.diary.days).find(day => n.diary.days[day].pages.includes(id));
+}
+function drawEntryHeader(ctx, n, day, id) {
+  const entry = n.diary.days[day], count = entry.pages.indexOf(id) + 1;
+  ctx.save();
+  ctx.fillStyle = "#edf6f3";
+  ctx.fillRect(0, 0, 1600, 236);
+  ctx.fillStyle = "#17685b";
+  ctx.font = "600 42px system-ui";
+  ctx.fillText(dateLabel(n, day), 70, 88);
+  ctx.textAlign = "right";
+  ctx.font = "36px system-ui";
+  ctx.fillText([entry.weather, entry.mood, count > 1 ? "續頁 " + count : ""].filter(Boolean).join("   ·   "), 1530, 88);
+  ctx.textAlign = "left";
+  ctx.font = "bold 56px system-ui";
+  ctx.fillStyle = "#182f3c";
+  if (entry.title) ctx.fillText(entry.title, 70, 181, 1460);
+  ctx.restore();
+}
+function openIndex() {
+  if (!current?.diary || stroke || loading) return;
+  flushInk();
+  closePalette();
+  quarters.hidden = true;
+  monthCursor = (entryAt(current, page) || localDay()).slice(0, 7);
+  $("#journalName").textContent = current.name + " · 目錄";
+  $("#indexNew").hidden = !!current.paused;
+  renderIndex();
+  indexDialog.showModal();
+}
+function goToEntry(id) {
+  const dest = position(current, id);
+  if (dest < 0 || !current.pages[dest]) return;
+  indexDialog.close();
+  if (dest === page) return;
+  page = dest;
+  show();
+}
+function renderIndex() {
+  const n = current, days = n.diary.days, grid = $("#journalDays");
+  $("#monthControls").hidden = listMode;
+  $("#calendarTab").setAttribute("aria-pressed", !listMode);
+  $("#listTab").setAttribute("aria-pressed", listMode);
+  grid.className = listMode ? "entryList" : "entryGrid";
+  grid.replaceChildren();
+  indexDialog.scrollTop = 0;
+  if (listMode) {
+    for (const day of Object.keys(days).sort().reverse()) {
+      const entry = days[day];
+      for (const [i, id] of entry.pages.entries()) {
+        const text = entry.title || "日記";
+        const label = text + (i ? " · 續頁 " + (i + 1) : "");
+        const row = button(grid, "", dateLabel(n, day) + " " + label, () => goToEntry(id));
+        for (const value of [dateLabel(n, day), label, "第 " + (position(n, id) + 1) + " 頁"]) {
+          const span = document.createElement("span");
+          span.textContent = value;
+          row.append(span);
+        }
+      }
+    }
+    $("#indexHint").textContent = "共 " + Object.keys(days).length + " 天，點選任一列開啟日記。";
+    return;
+  }
+  const first = new Date(monthCursor + "-01T12:00:00"), today = localDay();
+  $("#monthName").textContent = first.getFullYear() + " 年 " + (first.getMonth() + 1) + " 月";
+  $("#monthBack").disabled = monthCursor === "0001-01";
+  $("#monthNext").disabled = monthCursor === "9999-12";
+  for (const w of weekdays) {
+    const el = document.createElement("span");
+    el.textContent = w;
+    grid.append(el);
+  }
+  for (let i = 0; i < first.getDay(); i++) grid.append(document.createElement("div"));
+  const month = first.getMonth();
+  for (const d = new Date(first); d.getMonth() === month; d.setDate(d.getDate() + 1)) {
+    const day = localDay(d), entry = days[day];
+    const b = button(grid, "", day + " " + (entry ? entry.title || "開啟日記" : "新增日記"),
+      () => entry ? goToEntry(entry.pages[0]) : editDay(day), !!entry, String(d.getDate()));
+    b.dataset.day = day;
+    if (day === today) b.setAttribute("aria-current", "date");
+    b.disabled = !entry && !!n.paused;
+    if (entry) {
+      const label = document.createElement("small");
+      label.textContent = entry.title || (entry.pages.length > 1 ? entry.pages.length + " 頁" : "日記");
+      b.append(label);
+    }
+  }
+  $("#indexHint").textContent = n.paused ? "暫存副本 · 唯讀" :
+    "綠底日期可開啟日記，點空白日期新增。外框標示今天。";
+}
+$("#closeIndex").onclick = () => indexDialog.close();
+$("#indexNew").onclick = () => editDay();
+$("#calendarTab").onclick = () => { listMode = false; renderIndex(); };
+$("#listTab").onclick = () => { listMode = true; renderIndex(); };
+$("#thisMonth").onclick = () => { monthCursor = localDay().slice(0, 7); renderIndex(); };
+function changeMonth(delta) {
+  const d = new Date(monthCursor + "-01T12:00:00");
+  d.setMonth(d.getMonth() + delta);
+  monthCursor = localDay(d).slice(0, 7);
+  renderIndex();
+}
+$("#monthBack").onclick = () => changeMonth(-1);
+$("#monthNext").onclick = () => changeMonth(1);
+function newDiaryPage(day, metadata) {
+  if (!current?.diary || current.paused || loading || stroke) return;
+  const days = current.diary.days;
+  const entry = days[day] ??= { ...metadata, pages: [] };
+  const at = entry.pages.length ? Math.max(...entry.pages.map(id => position(current, id))) + 1
+    : current.pages.length;
+  flushInk();
+  page = addBlank(current, at);
+  entry.pages.push(logical(current, page));
+  indexDialog.close();
+  save();
+  show();
+}
+async function editDay(day = localDay(), editing = false) {
+  const owner = current;
+  if (!owner?.diary || owner.paused || loading || stroke) return;
+  flushInk();
+  const wait = modal(editing ? "編輯日記資訊" : "新增日記",
+    '<label>日期<input id="entryDate" type="date" min="0001-01-01" max="9999-12-31" required></label>' +
+    '<div id="entryDetails"><label>標題（選填）<input id="entryTitle" maxlength="36" placeholder="今天想記住的事"></label>' +
+    '<div class="journalRow"><label>天氣<select id="weather"></select></label><label>心情<select id="mood"></select></label></div></div>' +
+    '<label id="duplicate" hidden>這天已有日記<select id="sameDate"><option value="open">開啟原頁</option><option value="more">新增續頁</option></select></label>',
+    editing ? "儲存" : "開始書寫");
+  const date = $("#entryDate"), entry = owner.diary.days[day] || {};
+  date.value = day;
+  date.disabled = editing;
+  $("#entryTitle").value = entry.title || "";
+  for (const [key, values] of [["weather", ["晴天", "多雲", "陰天", "雨天", "下雪"]],
+    ["mood", ["開心", "平靜", "期待", "疲憊", "難過", "焦慮", "生氣"]]]) {
+    const select = $("#" + key);
+    select.add(new Option("不填", ""));
+    for (const value of values) select.add(new Option(value, value));
+    select.value = entry[key] || "";
+  }
+  function checkDate() {
+    const exists = !editing && !!owner.diary.days[date.value];
+    $("#duplicate").hidden = !exists;
+    $("#entryDetails").hidden = exists;
+    $("dialog .primary").textContent = editing ? "儲存" : exists ? "確定" : "開始書寫";
+  }
+  date.oninput = date.onchange = checkDate;
+  checkDate();
+  if (!(await wait) || current !== owner || owner.paused) return;
+  const details = { title: $("#entryTitle").value.trim(), weather: $("#weather").value, mood: $("#mood").value };
+  if (editing) {
+    Object.assign(entry, details);
+    save();
+    // Only the paper changes. Keep ink, selection, zoom and undo history intact.
+    await background(base, owner, page, null);
+    diaryControls();
+    drawRail();
+    return;
+  }
+  const existing = owner.diary.days[date.value];
+  if (existing && $("#sameDate").value === "open") goToEntry(existing.pages[0]);
+  else newDiaryPage(date.value, details);
+}
+function diaryControls() {
+  const bar = $("#journalBar");
+  bar.replaceChildren();
+  bar.hidden = !current.diary;
+  if (bar.hidden) return;
+  const day = entryAt(current, page);
+  button(bar, "calendar-days", "日記目錄", openIndex, false, "目錄");
+  if (day) {
+    const date = button(bar, "pencil", "編輯日記資訊", () => editDay(day, true),
+      false, dateLabel(current, day));
+    date.disabled = !!current.paused;
+    if (!current.paused) button(bar, "", "新增續頁", () => newDiaryPage(day), false, "續頁");
+  }
+  if (!current.paused) button(bar, "plus", "新增日記", () => editDay(), false, "新增日記");
+  icons();
+}
 async function readPDF(src) {
   let lib = await import("./vendor/pdf.min.mjs");
   lib.GlobalWorkerOptions.workerSrc = new URL(
@@ -1022,6 +1227,7 @@ $("#file").onchange = async (e) => {
   e.target.value = "";
 };
 async function openNote(n, place = {}) {
+  leaveView();
   resetTouch();
   clearLasso();
   loading = true;
@@ -1034,7 +1240,9 @@ async function openNote(n, place = {}) {
   const reusePDF = current === n ? pdf : null;
   current = n;
   backLabel();
-  page = Math.min(place.page || 0, n.pages.length - 1);
+  const indexOnOpen = n.diary && place.page == null;
+  const latest = indexOnOpen && n.diary.days[Object.keys(n.diary.days).sort().at(-1)];
+  page = Math.min(place.page ?? (latest ? position(n, latest.pages[0]) : 0), n.pages.length - 1);
   zoom = place.zoom || 1;
   $("#home").hidden = true;
   $("#editor").hidden = $("#back").hidden = false;
@@ -1047,7 +1255,8 @@ async function openNote(n, place = {}) {
     if (current !== n) return;
     pdf = doc;
     await show();
-    if (current === n) {
+    if (indexOnOpen && current === n) openIndex();
+    if (current === n && place.zoom && !viewMode) {
       desk.scrollTop = place.y || 0;
       desk.scrollLeft = place.x || 0;
     }
@@ -1057,6 +1266,7 @@ async function openNote(n, place = {}) {
   }
 }
 $("#back").onclick = () => {
+  leaveView();
   flushInk();
   resetTouch();
   clearLasso();
@@ -1124,12 +1334,17 @@ async function background(canvas, n, p, doc, limit = 2200) {
   );
   if (pg) await pg.render({ canvasContext: ctx, viewport: v }).promise;
   else if (img) ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  else if (n.paper !== 2) {
+  else {
+    const day = entryAt(n, p);
+    if (day) drawEntryHeader(ctx, n, day, logical(n, p));
+    if (n.paper === 2) return;
     ctx.fillStyle = "#dce5ec";
-    for (let i = 80; i < 2262; i += n.paper ? 48 : 72) {
+    const start = day ? 296 : 80;
+    for (let i = start; i < 2262; i += n.paper ? 48 : 72) {
       ctx.fillRect(0, i, 1600, 2);
-      if (n.paper) ctx.fillRect(i, 0, 2, 2262);
     }
+    if (n.paper) for (let x = 80; x < 1600; x += 48)
+      ctx.fillRect(x, day ? start : 0, 2, 2262);
   }
 }
 const cache = document.createElement("canvas");
@@ -1158,7 +1373,6 @@ document.addEventListener("keydown", (e) => {
   if (step && page + step >= 0 && page + step < current.pages.length) {
     e.preventDefault();
     page += step;
-    desk.scrollLeft = 0;
     show();
   }
 });
@@ -1345,6 +1559,7 @@ async function copySelection() {
   const index = first ? addBlank(owner, 0) : Number(dest.value);
   if (!owner.pages[index] || (!first && index === sourcePage)) return;
   if (first) save(owner);
+  leaveView();
   page = index;
   zoom = 1;
   desk.scrollLeft = 0;
@@ -1572,9 +1787,12 @@ function anchor(x, y) {
   let r = sheet.getBoundingClientRect();
   return { u: (x - r.left) / r.width, v: (y - r.top) / r.height };
 }
-function zoomAt(z, x, y, at) {
-  zoom = Math.max(0.5, Math.min(4, z));
+function zoomAt(z, x, y, at, mode = "write") {
+  viewMode = mode;
+  clearQuarter();
+  zoom = mode === "read" ? z : Math.max(Math.min(0.5, viewport().fit), Math.min(4, z));
   scale();
+  viewLabel();
   let r = sheet.getBoundingClientRect();
   desk.scrollLeft += r.left + at.u * r.width - x;
   desk.scrollTop += r.top + at.v * r.height - y;
@@ -1587,8 +1805,9 @@ function centerZoom(z) {
 }
 function turn() {
   if (!current || multi) return 0;
-  if (pull > 55 && page + 1 < current.pages.length) return 1;
-  if (pull < -55 && page > 0) return -1;
+  const threshold = viewMode === "write" ? 130 : 55;
+  if (pull > threshold && page + 1 < current.pages.length) return 1;
+  if (pull < -threshold && page > 0) return -1;
   return 0;
 }
 desk.addEventListener("pointerdown", (e) => {
@@ -1628,6 +1847,10 @@ desk.addEventListener("pointermove", (e) => {
       left = desk.scrollLeft;
     desk.scrollLeft += dx;
     desk.scrollTop += dy;
+    if (desk.scrollLeft !== left || desk.scrollTop !== start) {
+      sheet.style.clipPath = "";
+      quadrant = null;
+    }
     if (!axis && Math.max(Math.abs(dx), Math.abs(dy)) > 1)
       axis = Math.abs(dx) > Math.abs(dy) * 1.3 ? "x" : "y";
     const horizontal = axis === "x",
@@ -1654,7 +1877,7 @@ function lift(e) {
     pinch = { ...anchor(p.x, p.y), z: zoom, d: p.d };
   }
   if (points.size) return;
-  let horizontal = axis === "x";
+  const horizontal = axis === "x";
   const tap =
     !multi &&
     e.type === "pointerup" &&
@@ -1670,7 +1893,6 @@ function lift(e) {
   }
   if (step) {
     page += step;
-    if (horizontal) desk.scrollLeft = 0;
     show(!horizontal && step < 0);
   }
 }
@@ -1682,6 +1904,7 @@ function interruptInput() {
   resetTouch();
   finishStroke();
   flushInk();
+  rememberView();
 }
 window.addEventListener("blur", interruptInput);
 window.addEventListener("pagehide", interruptInput);
@@ -1694,14 +1917,117 @@ function scale() {
   $("#sheet").style.width =
     Math.min($("#desk").clientWidth - 32, 900) * zoom + "px";
 }
-window.onresize = scale;
+// Display state belongs to this device. Keep it independent of synced ink.
+let viewKey = "", viewMode = "", quadrant = null;
+const quarters = $("#quarters");
+function clearQuarter() {
+  quadrant = null;
+  sheet.style.clipPath = "";
+  desk.style.paddingInline = "";
+}
+function viewport() {
+  const r = desk.getBoundingClientRect(), css = getComputedStyle(desk);
+  const w = desk.clientWidth - 2 * parseFloat(css.paddingLeft);
+  const h = Math.max(1, Math.min(r.bottom - parseFloat(css.paddingBottom),
+    $("footer").getBoundingClientRect().top - 8) - r.top - parseFloat(css.paddingTop));
+  return {
+    x: r.left + desk.clientWidth / 2, y: r.top + parseFloat(css.paddingTop) + h / 2,
+    fit: Math.min(w, h * ink.width / ink.height) / Math.min(desk.clientWidth - 32, 900),
+  };
+}
+function storedView() {
+  try { return JSON.parse(localStorage.getItem(viewKey)) || {}; }
+  catch { return {}; }
+}
+function rememberView() {
+  if (!viewKey || !viewMode || !sheet.clientWidth) return;
+  const { x, y } = viewport();
+  const value = storedView();
+  value.mode = viewMode;
+  if (viewMode === "write")
+    value.write = { ...anchor(x, y), zoom, quadrant };
+  try { localStorage.setItem(viewKey, JSON.stringify(value)); } catch {}
+}
+function leaveView() {
+  rememberView();
+  viewKey = viewMode = "";
+  clearQuarter();
+  quarters.hidden = true;
+}
+function viewLabel() {
+  const b = $("#viewToggle");
+  if (!b) return;
+  const writing = viewMode === "write";
+  b.textContent = writing ? "整頁" : "書寫";
+  b.title = writing ? "整頁閱讀" : "放大書寫";
+  b.setAttribute("aria-label", b.title);
+  b.classList.toggle("on", writing);
+}
+function setView(mode, q = null) {
+  quarters.hidden = true;
+  if (!viewKey || stroke) return;
+  if (viewMode === "write" && mode === "read") rememberView();
+  clearQuarter();
+  const { x, y, fit } = viewport();
+  const saved = storedView().write;
+  if (mode === "read") {
+    zoomAt(fit, x, y, { u: 0.5, v: 0.5 }, mode);
+    desk.scrollLeft = desk.scrollTop = 0;
+  } else if (q === null && saved && saved.quadrant === null) {
+    zoomAt(saved.zoom, x, y, saved);
+  } else {
+    q = q ?? saved?.quadrant ?? 0;
+    zoomAt(2 * fit, x, y, { u: q % 2 ? 0.75 : 0.25, v: q >= 2 ? 0.75 : 0.25 });
+    // Centre the chosen half-width even in landscape. A pan reveals the rest.
+    desk.style.paddingInline = Math.max(0, (desk.clientWidth - sheet.offsetWidth / 2) / 2) + "px";
+    desk.scrollLeft = q % 2 ? desk.scrollWidth : 0;
+    sheet.style.clipPath = "inset(" + (q >= 2 ? "50%" : "0") + " " +
+      (q % 2 ? "0" : "50%") + " " + (q >= 2 ? "0" : "50%") + " " +
+      (q % 2 ? "50%" : "0") + ")";
+    quadrant = q;
+  }
+  rememberView();
+}
+function resizeView() {
+  quarters.hidden = true;
+  if (viewMode === "read" || quadrant !== null) setView(viewMode, quadrant);
+  else scale();
+}
+window.onresize = resizeView;
+// On smaller iPads switching to the lasso can wrap the toolbar onto two rows.
+new ResizeObserver(() => {
+  if (viewKey && !loading && !stroke && (viewMode === "read" || quadrant !== null))
+    resizeView();
+}).observe($("#bar"));
+function viewButtons(foot) {
+  button(foot, "grid-2x2", "四區定位", () => {
+    quarters.hidden = !quarters.hidden;
+    for (const [i, b] of Array.from(quarters.children).entries())
+      b.classList.toggle("on", i === quadrant || (i === 4 && viewMode === "read"));
+  }).id = "locate";
+  button(foot, "", "放大書寫", () =>
+    setView(viewMode === "write" ? "read" : "write")).id = "viewToggle";
+  viewLabel();
+}
+["左上", "右上", "左下", "右下"].forEach((name, i) =>
+  button(quarters, "", name, () => setView("write", i), false, name));
+button(quarters, "maximize", "顯示整頁", () => setView("read"), false, "顯示整頁");
+document.addEventListener("pointerdown", (e) => {
+  if (!e.target.closest("#quarters, #locate")) quarters.hidden = true;
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") quarters.hidden = true;
+});
 async function show(fromBelow = false) {
+  const previousMode = viewMode;
+  leaveView();
   flushInk();
   resetTouch();
   clearLasso();
   loading = true;
   let key = ++epoch;
   $("#bar").replaceChildren();
+  $("#journalBar").hidden = true;
   $("footer").replaceChildren();
   stroke = null;
   undo = [];
@@ -1720,10 +2046,17 @@ async function show(fromBelow = false) {
   ink.style.pointerEvents = current.paused ? "none" : "auto";
   scale();
   paint();
+  diaryControls();
   toolbar();
   loading = false;
   drawRail();
-  desk.scrollTop = fromBelow ? desk.scrollHeight : 0;
+  viewKey = "cheyuView:" + current.id + ":" + logical(current, page);
+  const mode = storedView().mode || previousMode;
+  if (mode) setView(mode);
+  else {
+    desk.scrollLeft = 0;
+    desk.scrollTop = fromBelow ? desk.scrollHeight : 0;
+  }
 }
 function draw(ctx, s, start = 0) {
   ctx.save();
@@ -2237,6 +2570,7 @@ function toolbar() {
     show();
   }).disabled = page === current.pages.length - 1;
   button(foot, "file-plus", "加頁", () => {
+    if (current.diary) return editDay();
     page = addBlank(current, current.pages.length);
     save();
     show();
@@ -2251,6 +2585,7 @@ function toolbar() {
     Math.round(zoom * 100) + "%",
   ).id = "ratio";
   button(foot, "zoom-in", "放大", () => centerZoom(zoom + 0.25));
+  viewButtons(foot);
 
   if (current.paused) {
     bar.textContent = "暫存副本 · 唯讀";
@@ -2266,10 +2601,59 @@ async function exportPDF() {
     alert(err.message);
   }
 }
+// Render the index as an image for Chinese font support, with PDF annotations
+// above the rows. Extra index pages never enter the editable page order.
+function diaryPDF(n, canvas) {
+  const rows = [];
+  for (const day of Object.keys(n.diary.days).sort().reverse()) {
+    const entry = n.diary.days[day];
+    entry.pages.forEach((id, i) => rows.push({
+      date: dateLabel(n, day),
+      label: (entry.title || "日記") + (i ? " · 續頁 " + (i + 1) : ""),
+      page: position(n, id),
+    }));
+  }
+  const perPage = 20, count = Math.ceil(rows.length / perPage);
+  const out = new jspdf.jsPDF({ unit: "pt", format: [800, 1131] });
+  const back = new Map();
+  canvas.width = 1600;
+  canvas.height = 2262;
+  const ctx = canvas.getContext("2d");
+  for (let i = 0; i < count; i++) {
+    if (i) out.addPage([800, 1131]);
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, 1600, 2262);
+    ctx.fillStyle = "#17685b";
+    ctx.font = "bold 58px system-ui";
+    ctx.fillText(n.name + " · 目錄", 78, 130, 1190);
+    ctx.font = "36px system-ui";
+    ctx.fillText((i + 1) + " / " + count, 1340, 130);
+    const group = rows.slice(i * perPage, (i + 1) * perPage);
+    group.forEach((row, j) => {
+      const y = 255 + 98 * j;
+      ctx.fillStyle = "#17685b";
+      ctx.fillText(row.date, 78, y, 455);
+      ctx.fillStyle = "#192c43";
+      ctx.fillText(row.label, 565, y, 740);
+      ctx.fillText("第 " + (count + row.page + 1) + " 頁", 1340, y, 186);
+      ctx.fillStyle = "#dce5ec";
+      ctx.fillRect(78, y + 31, 1444, 2);
+    });
+    out.addImage(canvas.toDataURL("image/jpeg", 0.94), "JPEG", 0, 0, 800, 1131);
+    group.forEach((row, j) => {
+      if (row.page < 0) return;
+      out.link(39, 95 + 49 * j, 722, 49, { pageNumber: count + row.page + 1 });
+      back.set(row.page, i + 1);
+    });
+  }
+  return { out, back };
+}
 async function renderPDF(n, doc) {
   let out,
     c = document.createElement("canvas");
   if (!window.jspdf) await script("vendor/jspdf.umd.min.js");
+  const index = n.diary && diaryPDF(n, c);
+  if (index) out = index.out;
   for (let i = 0; i < n.pages.length; i++) {
     await background(c, n, i, doc);
     let ctx = c.getContext("2d");
@@ -2280,6 +2664,8 @@ async function renderPDF(n, doc) {
     if (!out) out = new jspdf.jsPDF({ unit: "pt", format, orientation });
     else out.addPage(format, orientation);
     out.addImage(c.toDataURL("image/jpeg", 0.94), "JPEG", 0, 0, ...format);
+    if (index?.back.has(i))
+      out.link(28, 12, 340, 44, { pageNumber: index.back.get(i) });
   }
   return out;
 }
@@ -2551,6 +2937,11 @@ async function reconcile(n, remote, out) {
       await set(n.id, n);
       if (n && n === current) {
         ink.style.pointerEvents = "none";
+        diaryControls();
+        if (indexDialog.open) {
+          $("#indexNew").hidden = true;
+          renderIndex();
+        }
         toolbar();
       }
     }

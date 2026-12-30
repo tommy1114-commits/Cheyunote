@@ -515,6 +515,24 @@ header *,
   min-width: 60px;
   font-variant-numeric: tabular-nums;
 }
+#quarters {
+  position: absolute;
+  z-index: 12;
+  right: 14px;
+  bottom: calc(62px + max(10px, env(safe-area-inset-bottom)));
+  display: grid;
+  grid-template-columns: repeat(2, 76px);
+  gap: 5px;
+  padding: 9px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 6px 24px #1b395429;
+}
+#quarters button { min-height: 58px; background: #f0f5fa; border: 0; }
+#quarters button:last-child { grid-column: span 2; min-height: 44px; }
+#quarters button.on, footer #viewToggle.on { background: var(--green); color: white; }
+#viewToggle { font-weight: 650; }
 
 .auto {
   display: flex;
@@ -1545,4 +1563,105 @@ body:has(#home:not([hidden])) #state:before {
   box-shadow: 0 4px 18px #10293844;
   padding: 12px 14px;
   font-size: 14px;
+}
+
+/* 日記本 */
+.journalRow, #journalBar, .journalTabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.journalRow { justify-content: space-between; }
+.journalRow > label { flex: 1; min-width: 0; }
+.journalRow input, .journalRow select { padding-inline: 8px; }
+#journalBar {
+  justify-content: safe center;
+  overflow-x: auto;
+  flex: none;
+  margin: 5px 8px 0 var(--rail);
+  padding-inline: 8px;
+  gap: 4px;
+}
+#journalBar button {
+  color: #275952;
+  font-size: 14px;
+  padding: 0 10px;
+  background: transparent;
+  border-color: transparent;
+  flex: none;
+  gap: 5px;
+}
+#journalBar button:first-child, #journalBar button:hover {
+  background: #fff;
+  border-color: var(--line);
+}
+#journalBar svg { width: 17px; }
+#journalIndex { width: min(590px, 96vw); padding: clamp(12px, 3vw, 24px); }
+#journalIndex h2 {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  margin: 0;
+  font-size: 21px;
+}
+#journalIndex > .journalRow { margin-bottom: 14px; }
+#journalIndex button { padding-inline: 12px; }
+#closeIndex, #monthControls button { border-color: transparent; }
+.journalTabs {
+  background: #edf2f5;
+  padding: 3px;
+  border-radius: 12px;
+  gap: 2px;
+}
+.journalTabs button { background: transparent; border: none; min-width: 64px; }
+.journalTabs [aria-pressed="true"] {
+  color: var(--green);
+  background: white;
+  font-weight: 700;
+  box-shadow: 0 1px 4px #2639401c;
+}
+#monthControls { justify-content: start; gap: 3px; }
+#monthName { font: bold 18px system-ui; min-width: 126px; text-align: center; }
+#thisMonth { margin-left: auto; color: var(--green); }
+.entryGrid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: clamp(2px, .8vw, 6px);
+  text-align: center;
+}
+.entryGrid > span { padding-bottom: 6px; color: #576876; font-size: 14px; }
+#journalIndex .entryGrid button {
+  flex-direction: column;
+  min-height: clamp(48px, 8vh, 70px);
+  padding: 2px;
+  gap: 0;
+  border-color: transparent;
+  background: #f5f7f9;
+  font-variant-numeric: tabular-nums;
+}
+#journalIndex .entryGrid button.on { background: #d8f0e7; color: #085449; font-weight: 700; }
+#journalIndex .entryGrid button:hover { background: #e4ecf3; }
+#journalIndex .entryGrid [aria-current] { box-shadow: inset 0 0 0 2px var(--green); }
+.entryGrid small { max-width: 100%; padding: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: inherit; }
+#journalIndex .entryList button {
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid #e1e9ee;
+  border-radius: 0;
+  padding: 12px 4px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px;
+  text-align: left;
+}
+.entryList span:first-child { font-size: 13px; color: #536579; }
+.entryList span:nth-child(2) { grid-column: 1; overflow: hidden; text-overflow: ellipsis; font-weight: 650; }
+.entryList span:last-child { grid-area: 1 / 2 / 3; color: var(--green); font-size: 14px; }
+#indexHint { margin-top: 14px; }
+@media(max-width: 540px) {
+  #journalBar button { padding: 0 5px; font-size: 13px; }
+  #journalBar svg { display: none; }
+  #journalBar { margin-left: 4px; padding: 0; }
+  #editor:has(#journalBar:not([hidden])) #rail { margin-top: 48px; }
+  #journalIndex button { padding-inline: 6px; }
 }
