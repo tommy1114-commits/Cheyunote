@@ -201,7 +201,13 @@ function wake() {
     if (settings() || ready) status("離線 · 等待網路");
     return;
   }
-  if (document.hidden || restoring || busy || $("dialog").open) return;
+  if (
+    document.hidden ||
+    restoring ||
+    busy ||
+    document.querySelector("dialog[open]")
+  )
+    return;
   if (token && expires && Date.now() >= expires) {
     token = "";
     ready = false;
@@ -264,19 +270,313 @@ function chooseNotes(items, remoteIds) {
   }
   return items.filter((n) => !n.source || winners.get(n.source) === n);
 }
+let recent = false,
+  thumbTimer;
+const historyKey = "cheyuRecent5";
+function visited() {
+  try {
+    return JSON.parse(localStorage.getItem(historyKey) || "{}");
+  } catch {
+    return {};
+  }
+}
+const menu = document.createElement("dialog");
+menu.id = "actionsDialog";
+document.body.append(menu);
+menu.addEventListener("click", (e) => {
+  if (e.target === menu) menu.close();
+});
+function actions(tile, n, f) {
+  let name = n?.name || f.name;
+  if (n?.paused) return;
+  let more = button(tile, "ellipsis", "更多操作 " + name, () => {
+    menu.replaceChildren();
+    let title = document.createElement("h2");
+    title.textContent = name;
+    menu.append(title);
+    let container = document.createElement("div");
+    editButtons(container, n, f);
+    if (n) {
+      button(
+        menu,
+        "star",
+        n.star ? "取消收藏" : "加入收藏",
+        () => {
+          menu.close();
+          n.star = !n.star;
+          save(n);
+          library();
+        },
+        false,
+        n.star ? "取消收藏" : "加入收藏",
+      );
+      if (!n.src)
+        button(
+          menu,
+          "book",
+          "更換封面",
+          async () => {
+            menu.close();
+            let wait = modal("更換封面", coverSelector);
+            $("#design").value = String(n.color % 4);
+            if (await wait) {
+              n.color = +$("#design").value;
+              save(n);
+              library();
+            }
+          },
+          false,
+          "更換封面",
+        );
+    }
+    for (let b of container.querySelectorAll("button")) {
+      if (!b.textContent) b.append("改名或移動");
+      let fn = b.onclick;
+      b.onclick = () => {
+        menu.close();
+        fn();
+      };
+      menu.append(b);
+    }
+    button(menu, "x", "關閉選單", () => menu.close(), false, "關閉");
+    icons();
+    menu.showModal();
+  });
+  more.className = "more";
+}
+const coverSelector =
+  '<label>封面<select id="design"><option value="0">松綠・葉脈</option><option value="1">冰藍・山嶺</option><option value="2">深藍・星軌</option><option value="3">霧紫・潮汐</option></select></label>';
+function art(c, n) {
+  let k = n.color % 4;
+  let motif = [
+    '<g transform="rotate(24 100 154)" stroke="#daf7f1"><path d="M100 234 Q90 139 121 79"/>' +
+      Array.from(
+        { length: 6 },
+        (_, i) =>
+          '<g transform="translate(' +
+          (100 + i * i * 0.6) +
+          " " +
+          (211 - i * 19) +
+          ')"><path d="M0 0 Q-30 0 -45 -25 Q-9 -23 0 0 M0 -5 Q26 -2 37 -34 Q7 -28 0 -5"/></g>',
+      ).join("") +
+      "</g>",
+    '<circle fill="#f9ffff" stroke="none" cx="135" cy="112" r="26"/><path fill="#769ebe" stroke="none" d="M0 185 63 130 94 156 135 122 200 178V256H0Z"/><path stroke="none" fill="#395f85" d="M0 219L90 115 200 224V256H0Z"/><path fill="white" stroke="none" d="M49 162 90 115 137 162 95 139 87 149 76 141Z"/>',
+    '<g transform="translate(100 150)" stroke="#bee3ff">' +
+      [0, 60, 120]
+        .map((d) => '<ellipse rx="69" ry="24" transform="rotate(' + d + ')"/>')
+        .join("") +
+      '<circle r="7" fill="#daf6ff"/><circle cx="69" r="3" fill="white"/><path d="M40 -68v20m-10 -10h20 M-50 45v12m-6 -6h12"/></g>',
+    Array.from(
+      { length: 25 },
+      (_, i) =>
+        '<path stroke="#f8faff" d="M0 ' +
+        (144 + i * 5) +
+        " Q45 " +
+        (70 + i * 9) +
+        " 105 " +
+        (157 + i * 4) +
+        " T210 " +
+        (150 + i * 4) +
+        '"/>',
+    ).join(""),
+  ][k];
+  c.className = "cover fabric d" + k;
+  c.innerHTML =
+    '<svg aria-hidden="true" viewBox="0 0 200 256" fill="none" stroke-width="1.15">' +
+    motif +
+    "</svg>";
+  let text = document.createElement("span");
+  text.textContent = n.name;
+  c.append(text);
+}
+let queue = Promise.resolve();
+const lazy = new IntersectionObserver(
+  (events) => {
+    for (let entry of events)
+      if (entry.isIntersecting) {
+        let canvas = entry.target;
+        lazy.unobserve(canvas);
+        queue = queue
+          .then(async () => {
+            if (!canvas.isConnected) return;
+            let { n, p, doc } = canvas.task,
+              temp;
+            try {
+              if (!doc && n.src.startsWith("data:application/pdf"))
+                doc = temp = await readPDF(n.src);
+              await background(canvas, n, p, doc, 420);
+              let ctx = canvas.getContext("2d");
+              ctx.resetTransform();
+              ctx.globalCompositeOperation = "multiply";
+              n.pages[p].forEach((s) => draw(ctx, s));
+            } finally {
+              await temp?.destroy();
+            }
+          })
+          .catch(() => {
+            canvas.replaceWith("預覽不可用");
+          });
+      }
+  },
+  { rootMargin: "160px" },
+);
+function preview(container, n, p, doc) {
+  let canvas = document.createElement("canvas");
+  canvas.task = { n, p, doc };
+  container.append(canvas);
+  lazy.observe(canvas);
+}
+function drawRail() {
+  let rail = $("#rail");
+  rail.querySelectorAll("canvas").forEach((c) => lazy.unobserve(c));
+  rail.replaceChildren();
+  if (!current || rail.hidden) return;
+  current.pages.forEach((_, i) => {
+    let b = button(
+      rail,
+      "",
+      "第 " + (i + 1) + " 頁",
+      () => {
+        if (!loading && page !== i) {
+          page = i;
+          show();
+        }
+      },
+      i === page,
+    );
+    b.setAttribute("aria-current", i === page ? "page" : "false");
+    preview(b, current, i, pdf);
+    b.append(String(i + 1));
+  });
+  rail.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+}
+$("#rail").hidden = innerWidth < 740 || localStorage.cheyuRail === "off";
+$("#pages").setAttribute("aria-expanded", !$("#rail").hidden);
+$("#pages").onclick = () => {
+  let r = $("#rail");
+  r.hidden = !r.hidden;
+  localStorage.cheyuRail = r.hidden ? "off" : "on";
+  $("#pages").setAttribute("aria-expanded", !r.hidden);
+  drawRail();
+  scale();
+};
+$("#export").onclick = () => {
+  if (current && !loading) exportPDF();
+};
+function showMode(mode) {
+  recent = mode === "recent";
+  paused = mode === "paused";
+  favorites = mode === "fav";
+  if (mode === "all") here = target;
+  $("#search").value = "";
+  document.body.classList.remove("drawer");
+  library();
+}
+$("#recent").onclick = () => showMode("recent");
+$("#find").onclick = () => {
+  let s = $("#search");
+  s.hidden = !s.hidden;
+  if (!s.hidden) s.focus();
+  else {
+    s.value = "";
+    library();
+  }
+};
+function view(list) {
+  $("#books").classList.toggle("rows", list);
+  for (let id of ["grid", "list"]) {
+    let b = $("#" + id);
+    b.classList.toggle("on", list === (id === "list"));
+    b.setAttribute("aria-pressed", b.classList.contains("on"));
+  }
+  localStorage.cheyuView = list ? "list" : "grid";
+}
+$("#grid").onclick = () => view(false);
+$("#list").onclick = () => view(true);
+view(localStorage.cheyuView === "list");
+$("#drawer").onclick = () => {
+  document.body.classList.toggle("drawer");
+  if (document.body.classList.contains("drawer")) $("#all").focus();
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && document.body.classList.contains("drawer")) {
+    document.body.classList.remove("drawer");
+    $("#drawer").focus();
+  }
+});
+$("#library").addEventListener(
+  "click",
+  (e) => {
+    if (document.body.classList.contains("drawer")) {
+      e.stopPropagation();
+      document.body.classList.remove("drawer");
+    }
+  },
+  true,
+);
+function sidebar() {
+  let label = paused
+    ? "暫存"
+    : favorites
+      ? "收藏"
+      : recent
+        ? "最近開啟"
+        : here !== target
+          ? tree.get(here)?.name
+          : "我的筆記";
+  $("h1").textContent = label || "我的筆記";
+  $("#sort").disabled = recent;
+  for (let b of $(".tools").children)
+    b.classList.toggle(
+      "on",
+      b ===
+        (paused
+          ? pauseBtn
+          : favorites
+            ? $("#fav")
+            : recent
+              ? $("#recent")
+              : here === target
+                ? $("#all")
+                : null),
+    );
+  let folders = $("#folders");
+  folders.replaceChildren();
+  for (let f of tree.values())
+    if (f.mimeType === FOLDER && f.id !== target)
+      button(
+        folders,
+        "folder",
+        pathOf(f),
+        () => {
+          here = f.id;
+          showMode("folder");
+        },
+        here === f.id && !paused && !favorites && !recent,
+        f.name,
+      );
+}
+
 function library() {
+  sidebar();
+  let times = visited();
   let list = chooseNotes(scopeNotes())
     .filter((n) => !!n.paused === paused)
     .filter(
       (n) =>
-        (paused || favorites || where(n) === here) &&
+        (recent ? times[n.id] : paused || favorites || where(n) === here) &&
         (!favorites || n.star) &&
         n.name.toLowerCase().includes($("#search").value.toLowerCase()),
     )
     .sort((a, b) =>
-      $("#sort").selectedIndex ? a.name.localeCompare(b.name) : b.time - a.time,
+      recent
+        ? times[b.id] - times[a.id]
+        : $("#sort").selectedIndex
+          ? a.name.localeCompare(b.name)
+          : b.time - a.time,
     );
   let el = $("#books");
+  el.querySelectorAll("canvas").forEach((c) => lazy.unobserve(c));
   el.replaceChildren();
   let chosen = new Set(chooseNotes(scopeNotes()));
   let extra = scopeNotes().filter(
@@ -302,46 +602,34 @@ function library() {
     el.append(a);
     let b = button(a, "", n.name, () => openNote(n));
     b.className = "book";
-    let [bg, mid, dark] = palettes[n.color % 4],
-      c = document.createElement("div");
-    c.className = "cover";
-    c.style.background = bg;
-    c.innerHTML =
-      '<svg viewBox="0 0 200 256"><circle cx="133" cy="143" r="28" fill="#fff6da"/><path fill="' +
-      mid +
-      '" d="M0 190Q40 140 114 181T210 160V260H0Z"/><path fill="' +
-      dark +
-      '" d="M0 216Q44 235 108 193T210 186V260H0Z"/></svg>';
-    c.append(n.name.slice(0, 14));
-    b.append(c, n.name);
+    let c = document.createElement("div");
+    if (n.src) {
+      c.className = "cover paper";
+      preview(c, n, 0, null);
+    } else art(c, n);
+    let label = document.createElement("span");
+    label.className = "bookName";
+    label.textContent = n.name;
+    if (n.star)
+      label.insertAdjacentHTML("beforeend", '<i data-lucide="star"></i>');
+    b.append(c, label);
     let s = document.createElement("small");
     s.textContent =
       n.pages.length + " 頁 · " + new Date(n.time).toLocaleDateString("zh-TW");
     b.append(s);
-    if (!n.paused)
-      button(
-        a,
-        "star",
-        "收藏 " + n.name,
-        () => {
-          n.star = !n.star;
-          save(n);
-          library();
-        },
-        n.star,
-      ).classList.add("star");
-    editButtons(a, n, tree.get(n.source));
+    actions(a, n, tree.get(n.source));
+  }
+  if (!el.children.length) {
+    let empty = document.createElement("div");
+    empty.className = "empty";
+    empty.innerHTML = '<i data-lucide="notebook-pen"></i>';
+    empty.append(el.textContent);
+    el.replaceChildren(empty);
   }
   icons();
 }
-$("#all").onclick = $("#fav").onclick = (e) => {
-  paused = false;
-  pauseBtn.classList.remove("on");
-  favorites = e.currentTarget.id === "fav";
-  $("#fav").classList.toggle("on", favorites);
-  $("#all").classList.toggle("on", !favorites);
-  library();
-};
+$("#all").onclick = () => showMode("all");
+$("#fav").onclick = () => showMode("fav");
 $("#sort").onchange = $("#search").oninput = library;
 // IndexedDB clones the entire document, including any embedded PDF.
 // Mark each revision immediately, but share one write across a burst of ink.
@@ -352,6 +640,19 @@ let pendingInk = null,
 function save(n = current, batch = false) {
   n.time = Date.now();
   n.rev = uid();
+  if (n === current) {
+    clearTimeout(thumbTimer);
+    thumbTimer = setTimeout(() => {
+      let c = $("#rail .on canvas");
+      if (!c || n !== current || loading) return;
+      c.width = 200;
+      c.height = (200 * base.height) / base.width;
+      let ctx = c.getContext("2d");
+      ctx.drawImage(base, 0, 0, c.width, c.height);
+      ctx.globalCompositeOperation = "multiply";
+      ctx.drawImage(ink, 0, 0, c.width, c.height);
+    }, 380);
+  }
   unsaved.set(n.id, n.rev);
   dirty = true;
   if ($("#state").textContent !== "儲存中") status("儲存中");
@@ -401,7 +702,7 @@ function create(name, paper = 0, src = "", count = 1, source = "") {
     src,
     source,
     external: !!source && !tree.has(source),
-    color: notes.length % 4,
+    color: src ? notes.length % 4 : Number($("#design")?.value || 0),
     pages: Array.from({ length: count }, () => []),
     original: count,
   };
@@ -413,7 +714,8 @@ $("#add").onclick = async () => {
   if (
     await modal(
       "新增筆記",
-      '<label>筆記名稱<input autofocus required maxlength="80" id="name" placeholder="例如：日語練習"></label><label>紙張<select id="paper"><option>橫線</option><option>方格</option><option>空白</option></select></label>',
+      '<label>筆記名稱<input autofocus required maxlength="80" id="name" placeholder="例如：日語練習"></label><label>紙張<select id="paper"><option>橫線</option><option>方格</option><option>空白</option></select></label>' +
+        coverSelector,
       "開始書寫",
     )
   )
@@ -462,6 +764,11 @@ $("#file").onchange = async (e) => {
   e.target.value = "";
 };
 async function openNote(n) {
+  let log = visited();
+  log[n.id] = Date.now();
+  localStorage.setItem("cheyuRecent5", JSON.stringify(log));
+  document.body.classList.remove("drawer");
+
   current = n;
   page = 0;
   zoom = 1;
@@ -485,13 +792,14 @@ $("#back").onclick = () => {
   redo = [];
   epoch++;
   current = null;
+  drawRail();
   setTimeout(wake, 200);
   $("#home").hidden = false;
   $("#editor").hidden = $("#back").hidden = true;
   $("#title").textContent = "";
   library();
 };
-async function background(canvas, n, p, doc) {
+async function background(canvas, n, p, doc, limit = 2200) {
   let ctx = canvas.getContext("2d"),
     img,
     pg,
@@ -503,7 +811,7 @@ async function background(canvas, n, p, doc) {
       pg = await doc.getPage(p + 1);
       v = pg.getViewport({
         scale:
-          2200 /
+          limit /
           Math.max(
             ...["width", "height"].map((k) => pg.getViewport({ scale: 1 })[k]),
           ),
@@ -514,20 +822,30 @@ async function background(canvas, n, p, doc) {
       img = new Image();
       img.src = n.src;
       await img.decode();
-      let scale = 2200 / Math.max(img.width, img.height);
+      let scale = limit / Math.max(img.width, img.height);
       canvas.width = img.width * scale;
       canvas.height = img.height * scale;
     }
   }
+  if (limit !== 2200 && !pg && !img) {
+    canvas.width = 240;
+    canvas.height = 340;
+    ctx.scale(0.15, 0.15);
+  }
   ctx.fillStyle = "white";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(
+    0,
+    0,
+    Math.max(canvas.width, 1600),
+    Math.max(canvas.height, 2262),
+  );
   if (pg) await pg.render({ canvasContext: ctx, viewport: v }).promise;
   else if (img) ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   else if (n.paper !== 2) {
     ctx.fillStyle = "#dce5ec";
-    for (let i = 80; i < canvas.height; i += n.paper ? 48 : 72) {
+    for (let i = 80; i < 2262; i += n.paper ? 48 : 72) {
       ctx.fillRect(0, i, 1600, 2);
-      if (n.paper) ctx.fillRect(i, 0, 2, canvas.height);
+      if (n.paper) ctx.fillRect(i, 0, 2, 2262);
     }
   }
 }
@@ -537,6 +855,31 @@ let ink = $("#ink"),
   tool = 0,
   colors = ["#192c43", "#ffda29"],
   sizes = [3, 24];
+document.addEventListener("keydown", (e) => {
+  if (
+    !current ||
+    stroke ||
+    loading ||
+    document.querySelector("dialog[open]") ||
+    e.target.matches("input,select,textarea") ||
+    e.metaKey ||
+    e.altKey ||
+    e.ctrlKey
+  )
+    return;
+  let step = ["ArrowLeft", "PageUp"].includes(e.key)
+    ? -1
+    : ["ArrowRight", "PageDown"].includes(e.key)
+      ? 1
+      : 0;
+  if (step && page + step >= 0 && page + step < current.pages.length) {
+    e.preventDefault();
+    page += step;
+    desk.scrollLeft = 0;
+    show();
+  }
+});
+let axis = null;
 const desk = $("#desk"),
   sheet = $("#sheet"),
   points = new Map();
@@ -565,6 +908,7 @@ for (const area of [$("#editor"), $("header")]) {
 }
 function resetTouch() {
   points.clear();
+  axis = null;
   pinch = null;
   pull = 0;
   multi = false;
@@ -630,18 +974,22 @@ desk.addEventListener("pointermove", (e) => {
   } else if (points.size === 1) {
     let dy = old.y - e.clientY,
       dx = old.x - e.clientX,
-      start = desk.scrollTop;
+      start = desk.scrollTop,
+      left = desk.scrollLeft;
     desk.scrollLeft += dx;
     desk.scrollTop += dy;
-    let excess = dy - (desk.scrollTop - start);
-    if (Math.abs(dx) > Math.abs(dy) || dy * pull < 0) pull = 0;
+    if (!axis && Math.max(Math.abs(dx), Math.abs(dy)) > 1)
+      axis = Math.abs(dx) > Math.abs(dy) * 1.3 ? "x" : "y";
+    const horizontal = axis === "x",
+      delta = horizontal ? dx : dy,
+      moved = horizontal ? desk.scrollLeft - left : desk.scrollTop - start;
+    if (delta * pull < 0 || Math.abs(moved) > 1) pull = 0;
     if (
-      Math.abs(dy) >= Math.abs(dx) &&
-      (desk.scrollTop <= 0 ||
-        desk.scrollTop + desk.clientHeight >= desk.scrollHeight - 1)
+      !multi &&
+      axis &&
+      Math.abs(delta) >= (horizontal ? Math.abs(dy) : Math.abs(dx))
     )
-      pull += excess;
-    else pull = 0;
+      pull += delta - moved;
     if (turn())
       desk.dataset.turn = turn() > 0 ? "放開前往下一頁" : "放開回到上一頁";
     else delete desk.dataset.turn;
@@ -656,10 +1004,12 @@ function lift(e) {
     pinch = { ...anchor(p.x, p.y), z: zoom, d: p.d };
   }
   if (points.size) return;
+  let horizontal = axis === "x";
   resetTouch();
   if (step) {
     page += step;
-    show(step < 0);
+    if (horizontal) desk.scrollLeft = 0;
+    show(!horizontal && step < 0);
   }
 }
 for (let type of ["pointerup", "pointercancel", "lostpointercapture"])
@@ -710,6 +1060,7 @@ async function show(fromBelow = false) {
   paint();
   toolbar();
   loading = false;
+  drawRail();
   desk.scrollTop = fromBelow ? desk.scrollHeight : 0;
 }
 function draw(ctx, s, start = 0) {
@@ -1062,6 +1413,8 @@ function activeColor() {
 function updateColorButton() {
   const b = $("#inkColor");
   if (!b) return;
+  for (let q of document.querySelectorAll(".quick"))
+    q.setAttribute("aria-pressed", q.dataset.value === activeColor());
   b.disabled = tool === LASSO && !selected;
   b.style.setProperty("--ink-color", activeColor() || "");
 }
@@ -1070,7 +1423,7 @@ function closePalette() {
   $("#inkColor")?.setAttribute("aria-expanded", "false");
 }
 function chooseColor(color) {
-  if (inkPalette.hidden || stroke) return;
+  if (stroke) return;
   closePalette();
   if (tool === LASSO) {
     if (selected && activeColor() !== color)
@@ -1151,6 +1504,15 @@ function toolbar() {
       tool === LASSO ? "變更圈選顏色" : "選擇顏色",
       togglePalette,
     );
+    if (tool < 2)
+      for (let i of tool ? [6, 9, 10, 15, 14] : [0, 11, 4, 8, 13]) {
+        let [name, color] = inkColors[i],
+          quick = button(bar, "", name + "筆色", () => chooseColor(color));
+        quick.className = "quick";
+        quick.dataset.value = color;
+        quick.style.setProperty("--color", color);
+      }
+    bar.append(b);
     b.id = "inkColor";
     b.setAttribute("aria-controls", "inkPalette");
     b.setAttribute("aria-expanded", "false");
@@ -1169,6 +1531,7 @@ function toolbar() {
   }
   button(bar, "undo-2", "復原", () => restore(false)).id = "undo";
   button(bar, "redo-2", "重做／還原擦除", () => restore(true)).id = "redo";
+  bar.prepend($("#undo"), $("#redo"));
   updateHistory();
   if (tool === LASSO) {
     const hint = document.createElement("span");
@@ -1200,7 +1563,7 @@ function toolbar() {
     Math.round(zoom * 100) + "%",
   ).id = "ratio";
   button(foot, "zoom-in", "放大", () => centerZoom(zoom + 0.25));
-  button(foot, "download", "匯出 PDF", exportPDF, false, "PDF");
+
   if (current.paused) {
     bar.textContent = "暫存副本 · 唯讀";
     foot.querySelector('[title="加頁"]').disabled = true;
@@ -1301,16 +1664,8 @@ const pauseBtn = button(
   false,
   "暫存",
 );
-$(".tools").insertBefore(pauseBtn, $("#search"));
-let createDir = button(
-  $("#home section"),
-  "folder-plus",
-  "新增資料夾",
-  makeFolder,
-  false,
-  "新增資料夾",
-);
-$("#home section").insertBefore(createDir, $("#add"));
+pauseBtn.onclick = () => showMode("paused");
+const createDir = button($(".foldersTitle"), "plus", "新增資料夾", makeFolder);
 function available() {
   if (managing || busy || dirty) {
     alert("正在同步，請稍後再試");
@@ -1337,6 +1692,7 @@ async function mutate(fn) {
 }
 async function makeFolder() {
   if (!available()) return;
+  document.body.classList.remove("drawer");
   let parent = here;
   if (
     !(await modal(
@@ -1357,7 +1713,7 @@ async function makeFolder() {
     $("#search").value = "";
     paused = false;
     pauseBtn.classList.remove("on");
-    $("#all").click();
+    showMode("folder");
   });
 }
 async function patch(f, fields, to) {
@@ -1544,7 +1900,7 @@ function browse() {
     path.unshift(f);
     f = tree.get(f.parent);
   }
-  if (!path.length) nav.append("本機筆記 · 連線 Google Drive 後顯示雲端文件");
+  if (path.length === 1) path = [];
   for (let dir of path)
     button(
       nav,
@@ -1562,7 +1918,10 @@ function browse() {
       "雲端缺少檔案或已移出範圍。副本不會重新上傳，可開啟匯出 PDF。";
     return 0;
   }
-  if (favorites) return 0;
+  if (recent || favorites) {
+    nav.replaceChildren();
+    return 0;
+  }
   let count = 0;
   for (let f of tree.values()) {
     if (
@@ -1596,7 +1955,7 @@ function browse() {
       f.name,
     );
     b.className = folder ? "folder" : "document";
-    editButtons(tile, null, f);
+    actions(tile, null, f);
     count++;
   }
   return count;

@@ -4,42 +4,85 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>Cheyunote · 手寫筆記</title>
-  <link rel="stylesheet" href="style.css?v=4.7" />
+  <link rel="stylesheet" href="style.css?v=5.0" />
+  <meta name="apple-mobile-web-app-title" content="Cheyunote" />
+  <link rel="apple-touch-icon" sizes="167x167" href="icons/cheyu-167.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/cheyu-180.png" />
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/cheyu-32.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
   <header>
-    <strong><i data-lucide="notebook-pen"></i>Cheyunote</strong
-    ><button id="back" hidden aria-label="回筆記庫">
-      <i data-lucide="arrow-left"></i></button
-    ><b id="title"></b><span role="status" id="state">僅存本機</span
-    ><button id="resume" hidden>重新連線</button
-    ><button id="cloud" aria-label="Google Drive">
-      <i data-lucide="cloud"></i>Google Drive
+    <button id="drawer" aria-label="開啟筆記庫選單">
+      <i data-lucide="menu"></i>
+    </button>
+    <button id="back" hidden aria-label="回筆記庫">
+      <i data-lucide="chevron-left"></i>
+    </button>
+    <button id="pages" aria-label="頁面縮圖">
+      <i data-lucide="panel-left"></i></button
+    ><b id="title"></b> <span role="status" id="state">僅存本機</span
+    ><button id="resume" hidden>重新連線</button>
+    <button id="export" title="匯出 PDF" aria-label="匯出 PDF">
+      <i data-lucide="share"></i>
+    </button>
+    <button id="cloud" title="Google Drive 設定" aria-label="Google Drive">
+      <i data-lucide="settings"></i>
     </button>
   </header>
   <main id="home">
-    <section>
-      <h1>我的筆記</h1>
-      <button id="pick"><i data-lucide="hard-drive"></i>從 Drive 開啟</button
-      ><button id="upload"><i data-lucide="upload"></i>匯入</button
-      ><button class="primary" id="add">
-        <i data-lucide="plus"></i>新增筆記
-      </button>
-    </section>
-    <section class="tools">
-      <button id="all" class="on">全部</button
-      ><button id="fav"><i data-lucide="star"></i>收藏</button
-      ><input
+    <aside id="sidebar">
+      <strong
+        ><img
+          src="icons/cheyu-64.png"
+          width="38"
+          height="38"
+          alt=""
+        />Cheyunote</strong
+      >
+      <div class="tools">
+        <button id="all" class="on">
+          <i data-lucide="book-open"></i>我的筆記
+        </button>
+        <button id="recent"><i data-lucide="history"></i>最近開啟</button>
+        <button id="fav"><i data-lucide="star"></i>收藏</button>
+      </div>
+      <div class="foldersTitle">資料夾</div>
+      <div id="folders"></div>
+      <button id="pick"><i data-lucide="hard-drive"></i>從 Drive 開啟</button>
+    </aside>
+    <div id="library">
+      <section class="top">
+        <h1>我的筆記</h1>
+        <button id="find" aria-label="搜尋筆記">
+          <i data-lucide="search"></i>
+        </button>
+        <button id="upload"><i data-lucide="upload"></i>匯入</button>
+        <button class="primary" id="add">
+          <i data-lucide="plus"></i>新增筆記
+        </button>
+      </section>
+      <input
+        hidden
         id="search"
         type="search"
         placeholder="搜尋筆記…"
         aria-label="搜尋筆記"
-      /><select id="sort" aria-label="排序">
-        <option>最近修改</option>
-        <option>名稱</option>
-      </select>
-    </section>
-    <div id="books"></div>
+      />
+      <section class="display">
+        <select id="sort" aria-label="排序">
+          <option>最近修改</option>
+          <option>名稱</option>
+        </select>
+        <button id="grid" aria-label="網格">
+          <i data-lucide="layout-grid"></i>
+        </button>
+        <button id="list" aria-label="清單"><i data-lucide="list"></i></button>
+      </section>
+      <div id="books"></div>
+    </div>
   </main>
   <div id="editor" hidden>
+    <aside id="rail" aria-label="切換頁面"></aside>
+
     <nav id="bar"></nav>
     <div id="inkPalette" role="group" aria-label="筆跡顏色" hidden>
       <div id="swatches"></div>
@@ -73,5 +116,5 @@
     </form>
   </dialog>
   <script src="vendor/lucide.min.js"></script>
-  <script type="module" src="app.js?v=4.7"></script>
+  <script type="module" src="app.js?v=5.0"></script>
 </html>
