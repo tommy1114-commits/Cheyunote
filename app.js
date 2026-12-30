@@ -23,6 +23,201 @@ function modal(title, html, label = "確定") {
   d.showModal();
   return new Promise((r) => (d.onclose = () => r(d.returnValue === "ok")));
 }
+// Google returns a short-lived token in the fragment. Remove it before any async work.
+const oauthResult = new URLSearchParams(location.hash.slice(1));
+const returned = oauthResult.has("access_token") || oauthResult.has("error");
+if (returned)
+  history.replaceState(null, "", location.pathname + location.search);
+const callbackURL = new URL("./", location.href).href;
+const prefKey = "cheyuAuto:" + callbackURL,
+  attemptKey = prefKey + ":attempt";
+const driveScope = "https://www.googleapis.com/auth/drive";
+let lastVerified = 0,
+  expires = 0,
+  restoring = false,
+  retryNeeded = false,
+  reconnectTimer;
+function settings() {
+  try {
+    const p = JSON.parse(localStorage.getItem(prefKey));
+    if (
+      p &&
+      p.client === client &&
+      p.user &&
+      p.user === localStorage.cheyuUser &&
+      p.folder === target &&
+      valid(target) &&
+      p.full === (localStorage.cheyuFull === "1")
+    )
+      return p;
+  } catch {}
+}
+function rememberConnection() {
+  if (!$("#autoSync").checked) {
+    localStorage.removeItem(prefKey);
+    return;
+  }
+  localStorage.setItem(
+    prefKey,
+    JSON.stringify({
+      client,
+      user: localStorage.cheyuUser,
+      folder: target,
+      full,
+      shared: !!tree.get(target)?.shared,
+    }),
+  );
+}
+function requireLogin(message = "請重新授權") {
+  token = "";
+  ready = false;
+  expires = 0;
+  retryNeeded = true;
+  status(message);
+  $("#resume").hidden = false;
+}
+function armExpiry(seconds) {
+  expires = Date.now() + Math.max(1, Number(seconds) || 3600) * 1000;
+  $("#resume").hidden = true;
+  retryNeeded = false;
+}
+function launchAuth(interactive = false) {
+  const p = settings();
+  if (
+    !p ||
+    restoring ||
+    busy ||
+    dirty ||
+    stroke ||
+    managing ||
+    opening.size ||
+    $("dialog").open
+  )
+    return;
+  if (current) {
+    status("回到筆記庫後自動連線");
+    return;
+  }
+  if (!navigator.onLine) {
+    status("離線 · 等待網路");
+    return;
+  }
+  try {
+    // If Google could not return to the registered URI, allow the user to correct it.
+    if (!interactive && sessionStorage.getItem(attemptKey)) {
+      sessionStorage.removeItem(attemptKey);
+      requireLogin("尚未連線，請確認重新導向網址");
+      return;
+    }
+    const state = crypto.randomUUID();
+    sessionStorage.setItem(
+      attemptKey,
+      JSON.stringify({
+        state,
+        created: Date.now(),
+        config: localStorage.getItem(prefKey),
+      }),
+    );
+    const query = new URLSearchParams({
+      client_id: p.client,
+      redirect_uri: callbackURL,
+      response_type: "token",
+      scope: p.full ? driveScope : scope,
+      state,
+      prompt: interactive ? "select_account" : "none",
+      include_granted_scopes: "false",
+    });
+    restoring = true;
+    status("正在連線…");
+    location.replace("https://accounts.google.com/o/oauth2/v2/auth?" + query);
+  } catch {
+    restoring = false;
+    requireLogin("自動連線不可用");
+  }
+}
+async function finishAuth() {
+  restoring = true;
+  status("正在驗證帳號…");
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(attemptKey));
+    sessionStorage.removeItem(attemptKey);
+    const p = settings();
+    if (
+      !p ||
+      !saved ||
+      saved.config !== localStorage.getItem(prefKey) ||
+      saved.state !== oauthResult.get("state") ||
+      Date.now() - saved.created > 600000
+    )
+      throw Error("連線驗證失敗");
+    const value = oauthResult.get("access_token"),
+      scopes = new Set((oauthResult.get("scope") || "").split(" "));
+    oauthResult.delete("access_token");
+    if (
+      !value ||
+      !(p.full ? driveScope : scope).split(" ").every((s) => scopes.has(s))
+    )
+      throw Error("Google 需要重新授權");
+    const userInfo = await fetch(root + "about?fields=user(permissionId)", {
+      headers: { Authorization: "Bearer " + value },
+    });
+    if (!userInfo.ok || (await userInfo.json()).user?.permissionId !== p.user)
+      throw Error("請使用原本的 Google 帳號");
+    const r = await fetch(
+      root +
+        "files/" +
+        p.folder +
+        "?supportsAllDrives=true&fields=id,name,mimeType,trashed,shared,capabilities(canAddChildren)",
+      { headers: { Authorization: "Bearer " + value } },
+    );
+    if (!r.ok) throw Error("無法讀取同步資料夾");
+    const f = await r.json();
+    if (
+      f.id !== p.folder ||
+      f.trashed ||
+      f.mimeType !== FOLDER ||
+      !f.capabilities?.canAddChildren ||
+      (!p.shared && f.shared) ||
+      saved.config !== localStorage.getItem(prefKey)
+    )
+      throw Error("資料夾權限已變更，請確認設定");
+    lastVerified = Date.now();
+    full = p.full;
+    tree.set(target, f);
+    token = value;
+    ready = true;
+    armExpiry(oauthResult.get("expires_in"));
+    await sync();
+  } catch (err) {
+    requireLogin(err.message);
+  } finally {
+    restoring = false;
+    $("#cloud").disabled = false;
+    $("#pick").disabled = false;
+  }
+}
+function wake() {
+  if (!navigator.onLine) {
+    if (settings() || ready) status("離線 · 等待網路");
+    return;
+  }
+  if (document.hidden || restoring || busy || $("dialog").open) return;
+  if (token && expires && Date.now() >= expires) {
+    token = "";
+    ready = false;
+  }
+  if (ready && token) {
+    sync();
+    return;
+  }
+  if (settings() && !retryNeeded) launchAuth();
+  else if (!token && expires) requireLogin();
+}
+function scheduleWake() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(wake, 350);
+}
+
 let notes = await values(),
   current,
   page = 0,
@@ -151,7 +346,9 @@ $("#sort").onchange = $("#search").oninput = library;
 // IndexedDB clones the entire document, including any embedded PDF.
 // Mark each revision immediately, but share one write across a burst of ink.
 const unsaved = new Map();
-let pendingInk = null, quietTimer, checkpointTimer;
+let pendingInk = null,
+  quietTimer,
+  checkpointTimer;
 function save(n = current, batch = false) {
   n.time = Date.now();
   n.rev = uid();
@@ -189,7 +386,7 @@ async function persist(n) {
     if (dirty) return;
     status(token ? "等待同步" : "已存本機");
     clearTimeout(timer);
-    if (token) timer = setTimeout(sync, 2000);
+    if (token || settings()) timer = setTimeout(wake, 2000);
   } catch {
     status("儲存失敗，請匯出");
   }
@@ -288,7 +485,7 @@ $("#back").onclick = () => {
   redo = [];
   epoch++;
   current = null;
-  setTimeout(sync, 200);
+  setTimeout(wake, 200);
   $("#home").hidden = false;
   $("#editor").hidden = $("#back").hidden = true;
   $("#title").textContent = "";
@@ -355,12 +552,16 @@ for (const area of [$("#editor"), $("header")]) {
       if (current) e.preventDefault();
     });
   // A resting hand must not change tools or pages mid-stroke.
-  area.addEventListener("click", (e) => {
-    if (stroke) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-  }, true);
+  area.addEventListener(
+    "click",
+    (e) => {
+      if (stroke) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true,
+  );
 }
 function resetTouch() {
   points.clear();
@@ -499,7 +700,10 @@ async function show(fromBelow = false) {
   if (epoch !== key) return;
   base.width = ink.width = tmp.width;
   base.height = ink.height = tmp.height;
-  $("#lasso").setAttribute("viewBox", "0 0 800 " + (800 * ink.height / ink.width));
+  $("#lasso").setAttribute(
+    "viewBox",
+    "0 0 800 " + (800 * ink.height) / ink.width,
+  );
   base.getContext("2d").drawImage(tmp, 0, 0);
   ink.style.pointerEvents = current.paused ? "none" : "auto";
   scale();
@@ -560,7 +764,8 @@ function restore(forward) {
   updateHistory();
 }
 
-const LASSO = 4, outline = $("#lasso path");
+const LASSO = 4,
+  outline = $("#lasso path");
 let selected = null;
 function clearLasso() {
   closePalette();
@@ -578,20 +783,23 @@ function selectInk(pts, moved = null) {
   clearLasso();
   if (pts.length < 3) return;
   const d = "M" + pts.map(([x, y]) => x + "," + y).join("L") + "Z";
-  const path = new Path2D(d), ctx = ink.getContext("2d");
+  const path = new Path2D(d),
+    ctx = ink.getContext("2d");
   const items = new Set();
-  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  let left = Infinity,
+    top = Infinity,
+    right = -Infinity,
+    bottom = -Infinity;
   for (const s of moved ?? lines()) {
     if (!moved) {
       // A stray intersection with a neighbouring letter shouldn't pick it up.
       let inside = 0;
-      for (const [x, y] of s.pts)
-        if (ctx.isPointInPath(path, x, y)) inside++;
+      for (const [x, y] of s.pts) if (ctx.isPointInPath(path, x, y)) inside++;
       if (inside <= s.pts.length / 2) continue;
     }
     items.add(s);
     for (const [x, y, p] of s.pts) {
-      const radius = s.width * (s.high ? 1 : p) / 2;
+      const radius = (s.width * (s.high ? 1 : p)) / 2;
       left = Math.min(left, x - radius);
       top = Math.min(top, y - radius);
       right = Math.max(right, x + radius);
@@ -622,8 +830,10 @@ function editSelection(change, pts = selected.pts) {
   paint();
 }
 function trackLasso(e) {
-  const r = ink.getBoundingClientRect(), k = 800 / r.width;
-  const x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k;
+  const r = ink.getBoundingClientRect(),
+    k = 800 / r.width;
+  const x = (e.clientX - r.left) * k,
+    y = (e.clientY - r.top) * k;
   const ctx = ink.getContext("2d");
   if (e.type === "pointerdown") {
     if (selected && ctx.isPointInPath(selected.path, x, y)) {
@@ -642,14 +852,19 @@ function trackLasso(e) {
     return;
   }
   const { left, top, right, bottom, items } = selected;
-  const clamp = (v, lo, hi) => Math.max(Math.min(0, lo), Math.min(Math.max(0, hi), v));
-  const dx = stroke.dx = clamp(x - stroke.origin[0], -left, 800 - right);
-  const dy = stroke.dy = clamp(y - stroke.origin[1], -top, 800 * ink.height / ink.width - bottom);
+  const clamp = (v, lo, hi) =>
+    Math.max(Math.min(0, lo), Math.min(Math.max(0, hi), v));
+  const dx = (stroke.dx = clamp(x - stroke.origin[0], -left, 800 - right));
+  const dy = (stroke.dy = clamp(
+    y - stroke.origin[1],
+    -top,
+    (800 * ink.height) / ink.width - bottom,
+  ));
   outline.setAttribute("transform", "translate(" + dx + " " + dy + ")");
   ctx.clearRect(0, 0, ink.width, ink.height);
   ctx.drawImage(cache, 0, 0);
   ctx.save();
-  ctx.translate(dx * ink.width / 800, dy * ink.width / 800);
+  ctx.translate((dx * ink.width) / 800, (dy * ink.width) / 800);
   for (const s of items) draw(ctx, s);
   ctx.restore();
 }
@@ -695,7 +910,11 @@ function move(e) {
       const last = stroke.pts.at(-1);
       if (last && last[0] === x && last[1] === y) continue;
       const pressure = e.pointerType === "pen" ? 0.55 + (m.pressure ?? 0.5) : 1;
-      stroke.pts.push([x, y, e.type === "pointerup" && last ? last[2] : pressure]);
+      stroke.pts.push([
+        x,
+        y,
+        e.type === "pointerup" && last ? last[2] : pressure,
+      ]);
     }
   }
   // Opaque ink can be appended. Highlighter needs a single translucent path.
@@ -710,7 +929,8 @@ function beginStroke(e, fromTouch = false) {
     loading ||
     tool === 3 ||
     e.pointerType === "touch" ||
-    (e.button !== 0 && !(e.pointerType === "pen" && e.button === -1 && (e.buttons & 1)))
+    (e.button !== 0 &&
+      !(e.pointerType === "pen" && e.button === -1 && e.buttons & 1))
   )
     return;
   if (stroke && e.pointerType !== "pen") return;
@@ -779,8 +999,10 @@ ink.onpointerup = ink.onpointercancel = finishStroke;
 // Safari may deliver both streams. Only use stylus touches to fill gaps,
 // never treat a finger as ink or start a second stroke for one contact.
 const stylusEvents = {
-  touchstart: "pointerdown", touchmove: "pointermove",
-  touchend: "pointerup", touchcancel: "pointercancel",
+  touchstart: "pointerdown",
+  touchmove: "pointermove",
+  touchend: "pointerup",
+  touchcancel: "pointercancel",
 };
 function stylusInput(event) {
   if (!current || current.paused || loading || tool >= 2) return;
@@ -789,11 +1011,17 @@ function stylusInput(event) {
     if (event.cancelable) event.preventDefault();
     const type = stylusEvents[event.type];
     const sample = {
-      type, pointerId: -1, pointerType: "pen", button: 0,
-      clientX: t.clientX, clientY: t.clientY, pressure: t.force || 0.5,
+      type,
+      pointerId: -1,
+      pointerType: "pen",
+      button: 0,
+      clientX: t.clientX,
+      clientY: t.clientY,
+      pressure: t.force || 0.5,
     };
     if (type === "pointerdown") {
-      if (!stroke || !activePen || stylusTouch !== null) beginStroke(sample, true);
+      if (!stroke || !activePen || stylusTouch !== null)
+        beginStroke(sample, true);
       stylusTouch = t.identifier;
     } else if (stylusTouch === t.identifier && stroke) {
       sample.pointerId = stroke.pointer;
@@ -808,10 +1036,22 @@ for (const type of Object.keys(stylusEvents))
 
 const inkPalette = $("#inkPalette");
 const inkColors = [
-  ["墨黑", "#192c43"], ["灰色", "#78818f"], ["棕色", "#854b2d"], ["淺棕", "#c58d59"],
-  ["紅色", "#d93851"], ["橘色", "#ef791b"], ["黃色", "#ffda29"], ["黃綠", "#97ca41"],
-  ["綠色", "#008462"], ["薄荷綠", "#50d9ab"], ["天藍", "#23b5e3"], ["藍色", "#2466da"],
-  ["靛藍", "#4145a8"], ["紫色", "#853ac9"], ["薰衣草紫", "#bd93eb"], ["粉紅", "#ef65a1"],
+  ["墨黑", "#192c43"],
+  ["灰色", "#78818f"],
+  ["棕色", "#854b2d"],
+  ["淺棕", "#c58d59"],
+  ["紅色", "#d93851"],
+  ["橘色", "#ef791b"],
+  ["黃色", "#ffda29"],
+  ["黃綠", "#97ca41"],
+  ["綠色", "#008462"],
+  ["薄荷綠", "#50d9ab"],
+  ["天藍", "#23b5e3"],
+  ["藍色", "#2466da"],
+  ["靛藍", "#4145a8"],
+  ["紫色", "#853ac9"],
+  ["薰衣草紫", "#bd93eb"],
+  ["粉紅", "#ef65a1"],
 ];
 function activeColor() {
   if (tool !== LASSO) return colors[tool];
@@ -850,7 +1090,8 @@ for (const [name, color] of inkColors) {
 $("#customInk").onchange = (e) => chooseColor(e.target.value);
 function togglePalette() {
   if (!inkPalette.hidden) return closePalette();
-  const b = $("#inkColor"), r = b.getBoundingClientRect();
+  const b = $("#inkColor"),
+    r = b.getBoundingClientRect();
   const color = activeColor();
   for (const swatch of $("#swatches").children)
     swatch.setAttribute("aria-pressed", swatch.dataset.color === color);
@@ -861,13 +1102,20 @@ function togglePalette() {
   inkPalette.style.top = top + "px";
   inkPalette.style.maxHeight = Math.max(46, innerHeight - top - 8) + "px";
   const width = inkPalette.offsetWidth;
-  inkPalette.style.left = Math.max(8, Math.min(innerWidth - width - 8,
-    r.left + (r.width - width) / 2)) + "px";
+  inkPalette.style.left =
+    Math.max(
+      8,
+      Math.min(innerWidth - width - 8, r.left + (r.width - width) / 2),
+    ) + "px";
 }
-document.addEventListener("pointerdown", (e) => {
-  if (!inkPalette.hidden && !e.target.closest("#inkColor, #inkPalette"))
-    closePalette();
-}, true);
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!inkPalette.hidden && !e.target.closest("#inkColor, #inkPalette"))
+      closePalette();
+  },
+  true,
+);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !inkPalette.hidden) {
     closePalette();
@@ -897,7 +1145,12 @@ function toolbar() {
   );
   ink.style.cursor = tool === 3 ? "grab" : "crosshair";
   if (tool < 2 || tool === LASSO) {
-    const b = button(bar, "", tool === LASSO ? "變更圈選顏色" : "選擇顏色", togglePalette);
+    const b = button(
+      bar,
+      "",
+      tool === LASSO ? "變更圈選顏色" : "選擇顏色",
+      togglePalette,
+    );
     b.id = "inkColor";
     b.setAttribute("aria-controls", "inkPalette");
     b.setAttribute("aria-expanded", "false");
@@ -1002,7 +1255,12 @@ async function request(url, opt = {}) {
     headers: { Authorization: "Bearer " + token, ...opt.headers },
   });
   if (r.status === 401) {
-    token = "";
+    if (settings() && !retryNeeded && Date.now() - lastVerified > 60000) {
+      token = "";
+      ready = false;
+      expires = 0;
+      scheduleWake();
+    } else requireLogin();
     throw Error("請重新連線");
   }
   if (!r.ok)
@@ -1390,8 +1648,12 @@ async function importDrive(f) {
   }
 }
 const folderField =
-  '<label>同步資料夾網址或 ID<input required id="folder"></label><p>預設讀取全碟及管理 App 檔案。</p><label><input id="full" type="checkbox">允許雙向管理原檔（Google 會授予整個 Drive 讀寫權，程式只管理同步範圍內的原檔）</label><p>書寫後將先備份，再更新同一份 PDF 或圖片原檔，擁有存取權的人可能看得到。切換資料夾會切換筆記庫。</p>';
+  '<label>同步資料夾網址或 ID<input required id="folder"></label><p>預設讀取全碟及管理 App 檔案。</p><label><input id="full" type="checkbox">允許雙向管理原檔（Google 會授予整個 Drive 讀寫權，程式只管理同步範圍內的原檔）</label><p>書寫後將先備份，再更新同一份 PDF 或圖片原檔，擁有存取權的人可能看得到。切換資料夾會切換筆記庫。</p><label class="auto"><input id="autoSync" type="checkbox">開啟 App 時自動同步</label><p class="hint">只在私人裝置開啟。請先把下方網址加入 Google Cloud 用戶端的「已授權的重新導向 URI」。啟動時會短暫前往 Google 驗證帳號。</p><input readonly aria-label="已授權的重新導向 URI" id="callbackURL">';
 function fillFolder() {
+  $("#autoSync").checked = !!settings();
+  $("#callbackURL").value = callbackURL;
+  $("#callbackURL").onclick = (e) => e.target.select();
+
   $("#full").checked = full || localStorage.cheyuFull === "1";
   $("#folder").value = "https://drive.google.com/drive/folders/" + target;
 }
@@ -1428,6 +1690,7 @@ async function chooseFolder() {
   target = localStorage.cheyuFolder = id;
   tree.set(id, f);
   ready = true;
+  rememberConnection();
   return true;
 }
 async function children(id) {
@@ -1746,6 +2009,10 @@ async function mirror(note, out, folder, inkRemote) {
     throw Error("Drive 回傳的校驗值不符，請核對檔案");
 }
 async function sync() {
+  if (!navigator.onLine) {
+    status("離線 · 已存本機");
+    return false;
+  }
   if (opening.size || managing || !ready || !token || busy || stroke || dirty)
     return false;
   busy = true;
@@ -1881,13 +2148,17 @@ async function sync() {
   }
 }
 setInterval(() => {
-  if (!document.hidden) sync();
+  wake();
 }, 45000);
-window.addEventListener("focus", () => {
-  if (!current) sync();
+window.addEventListener("focus", scheduleWake);
+window.addEventListener("online", scheduleWake);
+document.addEventListener("visibilitychange", scheduleWake);
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) scheduleWake();
 });
 async function connect(pick = false) {
   try {
+    if (restoring) return;
     if (token && (!pick || !apiKey)) {
       if (busy) return;
       let pending = modal(
@@ -1901,6 +2172,7 @@ async function connect(pick = false) {
       if (await pending) {
         if ($("#full").checked !== full) {
           localStorage.cheyuFull = $("#full").checked ? "1" : "0";
+          localStorage.removeItem(prefKey);
           token = "";
           ready = false;
           status("請重新登入");
@@ -1969,6 +2241,7 @@ async function connect(pick = false) {
             }
             localStorage.cheyuUser = user;
             token = r.access_token;
+            armExpiry(r.expires_in);
             ready = false;
             if (!(await chooseFolder())) {
               token = "";
@@ -1990,6 +2263,11 @@ async function connect(pick = false) {
 }
 document.addEventListener("click", (e) => {
   if (e.target.id === "disconnect" && !busy) {
+    localStorage.removeItem(prefKey);
+    sessionStorage.removeItem(attemptKey);
+    expires = 0;
+    retryNeeded = false;
+    $("#resume").hidden = true;
     token = "";
     ready = false;
     tree.clear();
@@ -2035,3 +2313,11 @@ async function picker() {
 $("#cloud").onclick = () => connect();
 $("#pick").onclick = () => (token && apiKey ? picker() : connect(true));
 library();
+
+$("#resume").onclick = () =>
+  settings() && !current ? launchAuth(true) : connect();
+if (returned) {
+  $("#cloud").disabled = true;
+  $("#pick").disabled = true;
+  await finishAuth();
+} else if (settings()) wake();

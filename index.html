@@ -4,13 +4,16 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>Cheyunote · 手寫筆記</title>
-  <link rel="stylesheet" href="style.css?v=4.6" />
+  <link rel="stylesheet" href="style.css?v=4.7" />
   <header>
     <strong><i data-lucide="notebook-pen"></i>Cheyunote</strong
     ><button id="back" hidden aria-label="回筆記庫">
       <i data-lucide="arrow-left"></i></button
     ><b id="title"></b><span role="status" id="state">僅存本機</span
-    ><button id="cloud"><i data-lucide="cloud"></i>Google Drive</button>
+    ><button id="resume" hidden>重新連線</button
+    ><button id="cloud" aria-label="Google Drive">
+      <i data-lucide="cloud"></i>Google Drive
+    </button>
   </header>
   <main id="home">
     <section>
@@ -70,9 +73,5 @@
     </form>
   </dialog>
   <script src="vendor/lucide.min.js"></script>
-  <script type="module" src="app.js?v=4.6"></script>
+  <script type="module" src="app.js?v=4.7"></script>
 </html>
-
-
-
-

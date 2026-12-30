@@ -250,11 +250,15 @@ nav input {
   accent-color: var(--green);
   padding: 0;
 }
-#inkColor i, #swatches i {
+#inkColor i,
+#swatches i {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: var(--ink-color, conic-gradient(#2466da, #853ac9, #d93851, #ffda29, #008462, #2466da));
+  background: var(
+    --ink-color,
+    conic-gradient(#2466da, #853ac9, #d93851, #ffda29, #008462, #2466da)
+  );
   box-shadow: inset 0 0 0 1px #102c391a;
 }
 #inkColor {
@@ -498,7 +502,10 @@ dialog h2 {
   overscroll-behavior: contain;
   overflow-anchor: none;
 }
-header, header *, #editor, #editor * {
+header,
+header *,
+#editor,
+#editor * {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -519,4 +526,31 @@ header, header *, #editor, #editor * {
 #ratio {
   min-width: 60px;
   font-variant-numeric: tabular-nums;
+}
+
+.auto {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 600;
+}
+#autoSync {
+  width: 22px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--green);
+}
+.hint {
+  font-size: 14px;
+  line-height: 1.55;
+  margin: 6px 0;
+  color: #455c55;
+}
+#callbackURL {
+  font-size: 14px;
+}
+#resume {
+  background: var(--green);
+  color: white;
 }
