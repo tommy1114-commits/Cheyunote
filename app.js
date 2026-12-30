@@ -318,9 +318,9 @@ function actions(tile, n, f) {
           async () => {
             menu.close();
             let wait = modal("更換封面", coverSelector);
-            $("#design").value = String(n.color % 4);
+            fillCovers(n.color);
             if (await wait) {
-              n.color = +$("#design").value;
+              n.color = chosenCover();
               save(n);
               library();
             }
@@ -344,10 +344,85 @@ function actions(tile, n, f) {
   });
   more.className = "more";
 }
-const coverSelector =
-  '<label>封面<select id="design"><option value="0">松綠・葉脈</option><option value="1">冰藍・山嶺</option><option value="2">深藍・星軌</option><option value="3">霧紫・潮汐</option></select></label>';
+const illustrated = [
+  [
+    "蜜桃",
+    "相機",
+    "#ffc5ad",
+    `<g transform="rotate(-9)"><rect x="-47" y="-22" width="98" height="65" rx="10" fill="#192f4c"/><path d="M-42 -27h12l6 -12h30l6 12h26q9 0 9 9v47q0 9 -9 9h-80q-9 0 -9 -9v-47q0 -9 9 -9Z" fill="white"/><path d="M-51 -9h98v34h-98Z" fill="#fe825e"/><circle r="25" cy="6" fill="white"/><circle r="18" cy="6" fill="#79bffd"/><path stroke="white" stroke-width="5" d="M-11 5q1 -8 10 -10"/><rect x="24" y="-21" width="13" height="7" rx="2" fill="#ffda61"/></g><path d="M36 -54v18m-9 -9h18M-58 31v12m-6 -6h12"/>`,
+  ],
+  [
+    "薄荷",
+    "新芽",
+    "#b5edda",
+    `<path d="M-1 -8Q-6 -53 47 -51Q49 -6 -1 -8" fill="#28b893"/><path d="M-2 0Q-44 7 -52 -34Q-11 -39 -2 0" fill="#9ad879"/><path d="M0 9v-18l28 -27M0 1l-32 -21"/><path fill="#192f4c" d="M-33 13h77l-8 40h-61Z"/><path fill="#ff956d" d="M-37 10h74l-8 38h-58Z"/><rect x="-43" y="4" width="86" height="13" rx="4" fill="white"/><path d="M-10 30q10 11 20 0M-49 -54v12m-6 -6h12M48 -7v12m-6 -6h12"/>`,
+  ],
+  [
+    "晴黃",
+    "靈感",
+    "#ffe799",
+    `<g transform="rotate(13)"><path d="M-17 22C-18 5 -37 3 -37 -16a37 37 0 1 1 74 0C37 3 18 5 17 22Z" fill="#ffb83f"/><path d="M-6 23l-7 -35 13 11 13 -11 -7 35"/><path d="M-25 -18q0 -15 15 -22" stroke="white" stroke-width="6"/><rect x="-11" y="39" width="22" height="14" rx="6" fill="#192f4c"/><rect x="-20" y="21" width="40" height="23" rx="5" fill="white"/><path d="M-20 32h40M-47 -14h-12M-41 -40l-8 -8M47 -14h12M41 -40l8 -8"/></g>`,
+  ],
+  [
+    "天藍",
+    "遠航",
+    "#b7dcff",
+    `<path stroke-dasharray="5 7" d="M-60 49Q-11 60 -26 33Q-41 14 -47 36T3 24"/><g transform="rotate(-9)"><path fill="#192f4c" d="M-49 -5L56 -40 21 46 -6 25 -24 34 -23 7Z"/><path fill="white" d="M-56 -12L51 -46 15 39 -12 18 -29 29 -28 1Z"/><path fill="#6aaafa" d="M51 -46L-28 1 -29 29 -16 12Z"/><path d="M-16 12L15 39"/></g><path fill="#ffcf48" d="M-38 -55l5 11 12 1 -9 8 3 12 -11 -6 -10 6 2 -12 -9 -8 12 -1Z"/>`,
+  ],
+  [
+    "丁香",
+    "星球",
+    "#d8caff",
+    `<g transform="rotate(-24)"><circle r="39" cx="3" cy="5" fill="#192f4c"/><circle r="39" fill="#9d8cf4"/><path d="M-28 -7q4 -17 22 -21" stroke="white" stroke-width="6"/><path d="M-39 -10C-85 -7 -71 17 0 17S85 -7 39 -10L39 -2Q72 5 0 5T-39 -2Z" fill="#ffbe77"/></g><path d="M37 -58l5 14 12 4 -12 4 -5 13 -4 -13 -13 -4 13 -4Z" fill="white"/><circle cx="-48" cy="-32" r="6" fill="#8cded6"/><path d="M44 33v16m-8 -8h16"/>`,
+  ],
+  [
+    "玫粉",
+    "櫻桃",
+    "#ffcada",
+    `<path d="M-30 9Q-18 1 -4 -46Q28 -30 29 15M-4 -46l4 -9"/><path fill="#53cca7" d="M-5 -45q-34 -7 -48 27 33 6 48 -27Z"/><circle cx="-23" cy="22" r="25" fill="#192f4c"/><circle cx="-27" cy="18" r="25" fill="#ff626d"/><circle cx="28" cy="29" r="24" fill="#192f4c"/><circle cx="24" cy="25" r="24" fill="#ff8566"/><path d="M-41 16q1 -7 8 -10M11 23q1 -6 7 -9" stroke="white" stroke-width="5"/><path d="M44 -44v18m-9 -9h18"/>`,
+  ],
+];
+const names = [
+  "松綠・葉脈",
+  "冰藍・山嶺",
+  "深藍・星軌",
+  "霧紫・潮汐",
+  ...illustrated.map(([color, title]) => color + "・" + title),
+];
+const coverSelector = '<fieldset id="covers"><legend>封面</legend></fieldset>';
+function fillCovers(value) {
+  const parent = $("#covers");
+  for (const k of [4, 5, 6, 7, 8, 9, 0, 1, 2, 3]) {
+    const label = document.createElement("label"),
+      radio = document.createElement("input"),
+      sample = document.createElement("div");
+    radio.type = "radio";
+    radio.name = "cover";
+    radio.value = k;
+    radio.checked = k === value;
+    radio.setAttribute("aria-label", names[k]);
+    art(sample, { name: "", color: k });
+    label.append(radio, sample, names[k].split("・")[1]);
+    parent.append(label);
+  }
+}
+const chosenCover = () => Number($("#covers input:checked").value);
+
 function art(c, n) {
-  let k = n.color % 4;
+  let k = Number(n.color) % names.length;
+  if (k >= 4) {
+    let [, , color, svg] = illustrated[k - 4];
+    c.className = "cover fabric illustrated";
+    c.style.setProperty("--cloth", color);
+    c.innerHTML =
+      '<svg aria-hidden="true" viewBox="0 0 200 256" fill="none"><g transform="translate(98 153)" stroke="#192f4c" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">' +
+      svg +
+      "</g></svg>";
+    const title = document.createElement("span");
+    title.textContent = n.name;
+    c.append(title);
+    return;
+  }
   let motif = [
     '<g transform="rotate(24 100 154)" stroke="#daf7f1"><path d="M100 234 Q90 139 121 79"/>' +
       Array.from(
@@ -702,7 +777,7 @@ function create(name, paper = 0, src = "", count = 1, source = "") {
     src,
     source,
     external: !!source && !tree.has(source),
-    color: src ? notes.length % 4 : Number($("#design")?.value || 0),
+    color: src ? notes.length % 4 : chosenCover(),
     pages: Array.from({ length: count }, () => []),
     original: count,
   };
@@ -711,14 +786,14 @@ function create(name, paper = 0, src = "", count = 1, source = "") {
   openNote(n);
 }
 $("#add").onclick = async () => {
-  if (
-    await modal(
-      "新增筆記",
-      '<label>筆記名稱<input autofocus required maxlength="80" id="name" placeholder="例如：日語練習"></label><label>紙張<select id="paper"><option>橫線</option><option>方格</option><option>空白</option></select></label>' +
-        coverSelector,
-      "開始書寫",
-    )
-  )
+  const pending = modal(
+    "新增筆記",
+    '<label>筆記名稱<input autofocus required maxlength="80" id="name" placeholder="例如：日語練習"></label><label>紙張<select id="paper"><option>橫線</option><option>方格</option><option>空白</option></select></label>' +
+      coverSelector,
+    "開始書寫",
+  );
+  fillCovers(4 + (notes.length % illustrated.length));
+  if (await pending)
     create($("#name").value.trim() || "未命名", $("#paper").selectedIndex);
 };
 async function readPDF(src) {

@@ -1247,8 +1247,6 @@ body:has(#home:not([hidden])) #state:before {
   #bar #redo {
     margin-right: 0;
   }
-
-
 }
 @media (max-width: 365px) {
   #bar button {
@@ -1275,5 +1273,87 @@ body:has(#home:not([hidden])) #state:before {
   }
   #sidebar .tools {
     margin-top: 26px;
+  }
+}
+
+.illustrated {
+  color: #192f4c;
+}
+.illustrated:before {
+  opacity: 0.1;
+}
+.illustrated:after {
+  background: #172f4d24;
+  width: 3%;
+  right: 7%;
+}
+.illustrated span {
+  top: 12%;
+  font-family: inherit;
+  font-weight: 700;
+}
+#covers {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+#covers legend {
+  margin-bottom: 6px;
+}
+#covers label {
+  position: relative;
+  text-align: center;
+  cursor: pointer;
+  font-size: 13px;
+  color: #354866;
+  padding: 4px 1px;
+}
+#covers input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+  z-index: 1;
+}
+#covers .cover {
+  border-radius: 3px 6px 6px 3px;
+  margin: 0 auto 7px;
+}
+#covers .cover svg {
+  transform: translateY(-9%) scale(1.14);
+}
+#covers input:checked + .cover {
+  outline: 3px solid var(--green);
+  outline-offset: 2px;
+}
+#covers label:has(:checked) {
+  font-weight: 700;
+  color: var(--green);
+}
+#covers label:has(:focus-visible) {
+  outline: 2px solid #3376dc;
+  border-radius: 5px;
+}
+#covers input:checked + .cover:before {
+  content: "✓";
+  inset: auto 0 0 auto;
+  line-height: 19px;
+  width: 19px;
+  border-radius: 6px 0 0 0;
+  background: var(--green);
+  color: white;
+  opacity: 1;
+  z-index: 1;
+}
+@media (max-width: 360px) {
+  #covers {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
