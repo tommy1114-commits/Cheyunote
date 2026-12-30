@@ -4,7 +4,7 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>Cheyunote · 手寫筆記</title>
-  <link rel="stylesheet" href="style.css?v=5.6" />
+  <link rel="stylesheet" href="style.css?v=5.7" />
   <meta name="apple-mobile-web-app-title" content="Cheyunote" />
   <link rel="apple-touch-icon" sizes="167x167" href="icons/cheyu-167.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="icons/cheyu-180.png" />
@@ -98,6 +98,10 @@
         </svg>
       </div>
     </div>
+    <div id="miniMap" role="group" aria-label="迷你導航地圖" hidden>
+      <canvas id="mapPaper" aria-hidden="true"></canvas>
+      <div id="mapWindow"></div>
+    </div>
     <div id="quarters" role="group" aria-label="快速定位" hidden></div>
     <footer></footer>
   </div>
@@ -138,5 +142,5 @@
     <p class="hint" id="indexHint"></p>
   </dialog>
   <script src="vendor/lucide.min.js"></script>
-  <script type="module" src="app.js?v=5.6"></script>
+  <script type="module" src="app.js?v=5.7"></script>
 </html>

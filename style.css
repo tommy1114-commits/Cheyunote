@@ -1665,3 +1665,76 @@ body:has(#home:not([hidden])) #state:before {
   #editor:has(#journalBar:not([hidden])) #rail { margin-top: 48px; }
   #journalIndex button { padding-inline: 6px; }
 }
+
+/* Page thumbnail actions */
+#rail .pageTile { position: relative; margin-bottom: 10px; }
+#rail .pageThumb { gap: 4px; margin-bottom: 0; }
+#rail .pageNumber {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+}
+#rail .pageTile:has(.pageOptions) .pageNumber { padding-right: 32px; gap: 2px; }
+#rail .pageOptions {
+  position: absolute;
+  right: 0;
+  bottom: 3px;
+  width: 38px;
+  min-height: 40px;
+  margin: 0;
+  justify-content: center;
+  color: #31556a;
+  font-size: 20px;
+  font-weight: 700;
+  touch-action: manipulation;
+}
+#rail .pageName {
+  width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  line-height: 18px;
+  order: -1;
+}
+#rail .pageOptions:hover, #rail .pageOptions:focus-visible { background: #c9e8e2; }
+@media (max-width: 739px) {
+  #rail .pageNumber svg { display: none; }
+  #rail .pageOptions { width: 31px; }
+  #rail .pageTile:has(.pageOptions) .pageNumber { padding-right: 26px; }
+}
+#pageActions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+#pageActions button { flex: auto; }
+#deletePage, dialog:has(#deleteSummary) .primary { background: #fff0ed; color: #aa271b; border-color: #f0c0bb; }
+#deleteSummary { font-weight: 650; overflow-wrap: anywhere; }
+#miniMap {
+  position: absolute;
+  z-index: 4;
+  right: 22px;
+  border-radius: 5px;
+  background: white;
+  box-shadow: 0 0 0 4px #ffffffed, 0 3px 18px #1b395445;
+  overflow: hidden;
+  touch-action: none;
+  cursor: crosshair;
+  opacity: .9;
+  transition: opacity .16s;
+}
+#mapWindow {
+  position: absolute;
+  border: 2px solid #067b69;
+  background: #09a88724;
+  box-shadow: 0 0 0 400px #16314524;
+  cursor: grab;
+}
+#miniMap:active #mapWindow { cursor: grabbing; }
+#miniMap.writing { opacity: 0; pointer-events: none; }
+#mapToggle[aria-pressed="true"] { color: #065e53; background: #def2ef; }
+footer { white-space: nowrap; }
+@media (max-width: 480px) {
+  footer { justify-content: flex-start; padding-inline: 2px; }
+  footer button { padding-inline: 5px; min-width: 34px; }
+  #ratio { min-width: 48px; }
+}

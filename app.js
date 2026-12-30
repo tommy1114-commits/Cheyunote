@@ -248,7 +248,7 @@ const opening = new Set();
 function hasWriting(n) {
   return (
     n.pageOrder?.some((k, i) => k !== i) ||
-    n.pages.length > n.original ||
+    n.pages.length !== n.original ||
     n.pages.some((p) => p.length)
   );
 }
@@ -518,7 +518,10 @@ function orderOf(n) {
 }
 function addBlank(n, at) {
   const keys = orderOf(n);
-  keys.splice(at, 0, n.pages.length);
+  // Never recycle a deleted logical ID. External links may still refer to it.
+  const id = n.nextPageId ?? keys.length;
+  n.nextPageId = id + 1;
+  keys.splice(at, 0, id);
   n.pages.splice(at, 0, []);
   return at;
 }
@@ -548,7 +551,7 @@ function movePage(from, to, focus = false) {
   toolbar();
   drawRail();
   const b = railUI.children[to];
-  if (focus) b.focus({ preventScroll: true });
+  if (focus) b.querySelector(".pageThumb").focus({ preventScroll: true });
   b.scrollIntoView({ block: "nearest" });
 }
 function cancelDrag() {
@@ -595,7 +598,7 @@ function startDrag() {
   trackPage();
 }
 railUI.addEventListener("pointerdown", (e) => {
-  const b = e.target.closest("button");
+  const b = e.target.closest(".pageThumb");
   if (
     !b ||
     current?.paused ||
@@ -608,7 +611,7 @@ railUI.addEventListener("pointerdown", (e) => {
   )
     return;
   suppressClick = 0;
-  const from = Array.from(railUI.children).indexOf(b);
+  const from = Array.from(railUI.children).indexOf(b.parentElement);
   b.setPointerCapture(e.pointerId);
   drag = {
     b,
@@ -667,7 +670,7 @@ railUI.addEventListener("keydown", (e) => {
     return;
   }
   if (!e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
-  const i = Array.from(railUI.children).indexOf(e.target.closest("button"));
+  const i = Array.from(railUI.children).indexOf(e.target.closest(".pageTile"));
   e.preventDefault();
   movePage(i, i + (e.key === "ArrowDown" ? 1 : -1), true);
 });
@@ -679,10 +682,14 @@ function drawRail() {
   rail.replaceChildren();
   if (!current || rail.hidden) return;
   current.pages.forEach((_, i) => {
+    const tile = document.createElement("div");
+    tile.className = "pageTile";
+    rail.append(tile);
+    const name = current.pageNames?.[logical(current, i)];
     let b = button(
-      rail,
+      tile,
       "",
-      "第 " + (i + 1) + " 頁",
+      "第 " + (i + 1) + " 頁" + (name ? " · " + name : ""),
       () => {
         if (!loading && page !== i) {
           page = i;
@@ -691,6 +698,7 @@ function drawRail() {
       },
       i === page,
     );
+    b.classList.add("pageThumb");
     b.setAttribute("aria-current", i === page ? "page" : "false");
     preview(b, current, i, pdf);
     let number = document.createElement("span");
@@ -704,9 +712,100 @@ function drawRail() {
       b.title += " · 拖曳頁碼以排序，或按 Alt + ↑ / ↓";
       b.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
     }
+    number.classList.add("pageNumber");
     b.append(number);
+    if (name) {
+      const caption = document.createElement("span");
+      caption.className = "pageName";
+      caption.textContent = name;
+      b.append(caption);
+    }
+    if (!current.paused) {
+      const more = button(tile, "", "編輯第 " + (i + 1) + " 頁", () => pageOptions(i), false, "⋯");
+      more.className = "pageOptions";
+    }
   });
   rail.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+}
+async function pageOptions(i) {
+  const n = current;
+  if (!n || n.paused || loading || stroke || drag || !n.pages[i]) return;
+  flushInk();
+  const id = logical(n, i), day = entryAt(n, i);
+  const original = n.src && id < n.original;
+  const wait = modal("編輯第 " + (i + 1) + " 頁",
+    '<label>頁面名稱<input id="pageName" maxlength="48" placeholder="顯示在左側縮圖上方"></label>' +
+    '<label>移到第幾頁<input type="number" inputmode="numeric" id="pagePosition" required min="1"></label>' +
+    (original ? '<p class="hint">此頁使用匯入的文件底稿。</p>' :
+      '<label>本頁紙張<select id="pagePaper"><option>橫線</option><option>方格</option><option>空白</option></select></label>') +
+    '<div id="pageActions"><button type="button" id="insertPage"></button>' +
+    '<button type="button" id="deletePage">刪除此頁</button></div><p class="hint" id="pageNotice"></p>', "儲存");
+  $("#pageName").value = n.pageNames?.[id] || "";
+  $("#pagePosition").value = i + 1;
+  $("#pagePosition").max = n.pages.length;
+  if (!original) $("#pagePaper").selectedIndex = n.pagePapers?.[id] ?? n.paper;
+  const onlyPage = n.pages.length === 1;
+  const lastDay = day && n.diary.days[day].pages.length === 1 && Object.keys(n.diary.days).length === 1;
+  $("#deletePage").disabled = !!(onlyPage || lastDay);
+  $("#pageNotice").textContent = onlyPage || lastDay
+    ? (day ? "日記本至少保留一篇日記。" : "筆記本至少保留一頁。")
+    : (day ? dateLabel(n, day) : "調整頁序後，其他頁面的連結會跟著更新。");
+  $("#insertPage").textContent = day ? "新增當日續頁" : "在此頁後插入空白頁";
+  let action;
+  for (const b of $("#pageActions").children) b.onclick = () => {
+    action = b.id;
+    $("dialog").close("cancel");
+  };
+  const accept = await wait;
+  if (n !== current || n.paused || logical(n, i) !== id || stroke || loading) return;
+  if (action === "insertPage") {
+    if (day) return newDiaryPage(day);
+    page = addBlank(n, i + 1);
+    save();
+    return show();
+  }
+  if (action === "deletePage") {
+    if (onlyPage || lastDay) return;
+    const warning = original && n.source
+      ? (n.src.startsWith("data:application/pdf")
+          ? "若已開啟雙向管理，下一次同步也會從 Drive 原始 PDF 移除此頁。"
+          : "原始圖片會保留在 Drive，不會用其他頁覆蓋。") : "";
+    const confirmed = modal("刪除第 " + (i + 1) + " 頁？",
+      '<p id="deleteSummary"></p><p>本頁筆跡將一併刪除，無法復原。指向此頁的手寫連結將失效。' +
+      warning + '</p>', "確定刪除");
+    $("#deleteSummary").textContent = [n.name, n.pageNames?.[id], day, n.pages[i].length + " 筆筆跡"].filter(Boolean).join(" · ");
+    if (!(await confirmed) || current !== n || n.paused || logical(n, i) !== id) return;
+    const active = logical(n, page);
+    n.nextPageId ??= n.pages.length;
+    orderOf(n).splice(i, 1);
+    n.pages.splice(i, 1);
+    if (original) (n.removedOriginals ??= []).push(id);
+    if (n.pageNames) delete n.pageNames[id];
+    if (n.pagePapers) delete n.pagePapers[id];
+    if (day) {
+      const entry = n.diary.days[day];
+      entry.pages = entry.pages.filter(key => key !== id);
+      if (!entry.pages.length) delete n.diary.days[day];
+    }
+    for (let j = trail.length - 1; j >= 0; j--)
+      if (trail[j].id === n.id && trail[j].page === id) trail.splice(j, 1);
+    page = active === id ? Math.min(i, n.pages.length - 1) : position(n, active);
+    backLabel();
+    save();
+    return show();
+  }
+  if (!accept) return;
+  const name = $("#pageName").value.trim();
+  if (name) (n.pageNames ??= {})[id] = name;
+  else if (n.pageNames) delete n.pageNames[id];
+  if (!original) (n.pagePapers ??= {})[id] = $("#pagePaper").selectedIndex;
+  const to = Number($("#pagePosition").value) - 1;
+  if (to !== i) movePage(i, to, true);
+  else { save(); drawRail(); }
+  if (!original && logical(n, page) === id) {
+    await background(base, n, page, null);
+    refreshMap(true);
+  }
 }
 $("#rail").hidden = innerWidth < 740 || localStorage.cheyuRail === "off";
 $("#pages").setAttribute("aria-expanded", !$("#rail").hidden);
@@ -902,6 +1001,7 @@ function save(n = current, batch = false) {
   if (n === current) {
     clearTimeout(thumbTimer);
     thumbTimer = setTimeout(() => {
+      if (n === current) refreshMap(true);
       let c = $("#rail .on canvas");
       if (!c || n !== current || loading) return;
       c.width = 200;
@@ -1337,13 +1437,14 @@ async function background(canvas, n, p, doc, limit = 2200) {
   else {
     const day = entryAt(n, p);
     if (day) drawEntryHeader(ctx, n, day, logical(n, p));
-    if (n.paper === 2) return;
+    const paper = n.pagePapers?.[logical(n, p)] ?? n.paper;
+    if (paper === 2) return;
     ctx.fillStyle = "#dce5ec";
     const start = day ? 296 : 80;
-    for (let i = start; i < 2262; i += n.paper ? 48 : 72) {
+    for (let i = start; i < 2262; i += paper ? 48 : 72) {
       ctx.fillRect(0, i, 1600, 2);
     }
-    if (n.paper) for (let x = 80; x < 1600; x += 48)
+    if (paper) for (let x = 80; x < 1600; x += 48)
       ctx.fillRect(x, day ? start : 0, 2, 2262);
   }
 }
@@ -1425,20 +1526,20 @@ function renderLinks() {
     area.style.height = (Math.max(8, b - t) * 100) / h + "%";
     area.link = link;
     linkLayer.append(area);
-    let label = dest
+    let label = number > 0
       ? "開啟 " + dest.name + " 第 " + number + " 頁"
       : "連結筆記目前無法開啟";
     let btn = button(linkLayer, "link-2", label, () => follow(link));
     if (link.target === current.id) {
       btn.classList.add("pageLink");
-      btn.append(String(number));
+      btn.append(number > 0 ? String(number) : "失效");
     }
     btn.style.left = "clamp(0px, " + r / 8 + "% , 100% - 44px)";
     btn.style.top =
       "clamp(0px, " + ((b + t) * 50) / h + "% - 22px , 100% - 44px)";
     if (r > 735)
       btn.style.top = "clamp(0px, " + (b * 100) / h + "% , 100% - 44px)";
-    if (!dest) btn.classList.add("missing");
+    if (number <= 0) btn.classList.add("missing");
   }
   if (groups.size) icons();
 }
@@ -1689,7 +1790,7 @@ async function linkSelection() {
           (n !== owner || i !== page) &&
           num.add(
             new Option(
-              "第 " + (i + 1) + " 頁",
+              "第 " + (i + 1) + " 頁" + (n.pageNames?.[logical(n, i)] ? " · " + n.pageNames[logical(n, i)] : ""),
               i,
               false,
               n.id === existing?.target && logical(n, i) === existing.page,
@@ -1912,6 +2013,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) interruptInput();
 });
 function scale() {
+  refreshMap();
   let label = $("#ratio");
   if (label) label.textContent = Math.round(zoom * 100) + "%";
   $("#sheet").style.width =
@@ -1920,6 +2022,106 @@ function scale() {
 // Display state belongs to this device. Keep it independent of synced ink.
 let viewKey = "", viewMode = "", quadrant = null;
 const quarters = $("#quarters");
+// The minimap shares the rendered paper and ink; scrolling only moves its frame.
+const miniMap = $("#miniMap"), mapPaper = $("#mapPaper"), mapWindow = $("#mapWindow");
+let mapEnabled = localStorage.cheyuMap !== "off", mapFrame = 0, mapDirty = true, mapDrag = null;
+function refreshMap(redraw = false) {
+  if (redraw === true) mapDirty = true;
+  if (!mapFrame) mapFrame = requestAnimationFrame(updateMap);
+}
+function quarterCenter(q) {
+  return typeof q === "object" ? q : { u: q % 2 ? .75 : .25, v: q >= 2 ? .75 : .25 };
+}
+function positionQuarter(q) {
+  const { u, v } = quarterCenter(q);
+  const { x, y } = viewport();
+  const r = sheet.getBoundingClientRect();
+  desk.scrollLeft += r.left + r.width * u - x;
+  desk.scrollTop += r.top + r.height * v - y;
+  sheet.style.clipPath = "inset(" + [v - .25, .75 - u, .75 - v, u - .25]
+    .map(value => value * 100 + "%").join(" ") + ")";
+  quadrant = q;
+  refreshMap();
+}
+function visibleArea() {
+  if (quadrant !== null) return { ...quarterCenter(quadrant), w: .5, h: .5 };
+  const r = sheet.getBoundingClientRect(), d = desk.getBoundingClientRect();
+  const left = Math.max(r.left, d.left), right = Math.min(r.right, d.left + desk.clientWidth);
+  const top = Math.max(r.top, d.top), bottom = Math.min(r.bottom, $("footer").getBoundingClientRect().top);
+  return { u: ((left + right) / 2 - r.left) / r.width,
+    v: ((top + bottom) / 2 - r.top) / r.height,
+    w: (right - left) / r.width, h: (bottom - top) / r.height };
+}
+function updateMap() {
+  mapFrame = 0;
+  const toggle = $("#mapToggle");
+  if (toggle) toggle.setAttribute("aria-pressed", "false");
+  if (!mapEnabled || !current || !viewKey || loading || viewMode === "read") {
+    miniMap.hidden = true;
+    return;
+  }
+  const { u, v, w, h } = visibleArea();
+  miniMap.hidden = w >= .999 && h >= .999;
+  if (miniMap.hidden) return;
+  if (toggle) toggle.setAttribute("aria-pressed", "true");
+  const size = Math.min(112, desk.clientWidth * .21, desk.clientHeight * .22 * base.width / base.height);
+  miniMap.style.width = size + "px";
+  miniMap.style.top = desk.offsetTop + 22 + "px";
+  if (mapDirty && !stroke) {
+    const scale = Math.min(256 / base.width, 360 / base.height);
+    mapPaper.width = Math.max(1, Math.round(base.width * scale));
+    mapPaper.height = Math.max(1, Math.round(base.height * scale));
+    const ctx = mapPaper.getContext("2d");
+    ctx.drawImage(base, 0, 0, mapPaper.width, mapPaper.height);
+    ctx.globalCompositeOperation = "multiply";
+    ctx.drawImage(ink, 0, 0, mapPaper.width, mapPaper.height);
+    mapDirty = false;
+  }
+  Object.assign(mapWindow.style, {
+    left: (u - w / 2) * 100 + "%", top: (v - h / 2) * 100 + "%",
+    width: w * 100 + "%", height: h * 100 + "%",
+  });
+}
+function mapPoint(e) {
+  const r = mapPaper.getBoundingClientRect();
+  return { u: (e.clientX - r.left) / r.width, v: (e.clientY - r.top) / r.height };
+}
+function navigateMap(e) {
+  if (!mapDrag || mapDrag.id !== e.pointerId || stroke || loading) return;
+  const p = mapPoint(e), { w, h } = visibleArea();
+  const u = Math.min(1 - w / 2, Math.max(w / 2, p.u - mapDrag.du));
+  const v = Math.min(1 - h / 2, Math.max(h / 2, p.v - mapDrag.dv));
+  if (quadrant !== null) positionQuarter({ u, v });
+  else {
+    const r = sheet.getBoundingClientRect(), d = desk.getBoundingClientRect();
+    const bottom = $("footer").getBoundingClientRect().top;
+    desk.scrollLeft += r.left + u * r.width - d.left - desk.clientWidth / 2;
+    desk.scrollTop += r.top + v * r.height - (d.top + bottom) / 2;
+    viewMode = "write";
+    viewLabel();
+    refreshMap();
+  }
+}
+miniMap.onpointerdown = e => {
+  if (stroke || loading || mapDrag || e.button !== 0 ||
+      (e.pointerType === "touch" && performance.now() < ignoreTouchUntil)) return;
+  e.preventDefault();
+  resetTouch();
+  miniMap.setPointerCapture(e.pointerId);
+  const p = mapPoint(e), a = visibleArea();
+  const inside = e.target === mapWindow;
+  mapDrag = { id: e.pointerId, du: inside ? p.u - a.u : 0, dv: inside ? p.v - a.v : 0 };
+  if (!inside) navigateMap(e);
+};
+miniMap.onpointermove = navigateMap;
+miniMap.onpointerup = miniMap.onpointercancel = miniMap.onlostpointercapture = e => {
+  if (mapDrag?.id !== e.pointerId) return;
+  if (e.type === "pointerup") navigateMap(e);
+  mapDrag = null;
+  rememberView();
+};
+desk.addEventListener("scroll", () => refreshMap(), { passive: true });
+new ResizeObserver(() => refreshMap()).observe(desk);
 function clearQuarter() {
   quadrant = null;
   sheet.style.clipPath = "";
@@ -1949,6 +2151,9 @@ function rememberView() {
   try { localStorage.setItem(viewKey, JSON.stringify(value)); } catch {}
 }
 function leaveView() {
+  miniMap.hidden = true;
+  miniMap.classList.remove("writing");
+  mapDrag = null;
   rememberView();
   viewKey = viewMode = "";
   clearQuarter();
@@ -1977,14 +2182,10 @@ function setView(mode, q = null) {
     zoomAt(saved.zoom, x, y, saved);
   } else {
     q = q ?? saved?.quadrant ?? 0;
-    zoomAt(2 * fit, x, y, { u: q % 2 ? 0.75 : 0.25, v: q >= 2 ? 0.75 : 0.25 });
+    zoomAt(2 * fit, x, y, quarterCenter(q));
     // Centre the chosen half-width even in landscape. A pan reveals the rest.
     desk.style.paddingInline = Math.max(0, (desk.clientWidth - sheet.offsetWidth / 2) / 2) + "px";
-    desk.scrollLeft = q % 2 ? desk.scrollWidth : 0;
-    sheet.style.clipPath = "inset(" + (q >= 2 ? "50%" : "0") + " " +
-      (q % 2 ? "0" : "50%") + " " + (q >= 2 ? "0" : "50%") + " " +
-      (q % 2 ? "50%" : "0") + ")";
-    quadrant = q;
+    positionQuarter(q);
   }
   rememberView();
 }
@@ -2000,6 +2201,18 @@ new ResizeObserver(() => {
     resizeView();
 }).observe($("#bar"));
 function viewButtons(foot) {
+  const toggle = button(foot, "map", "迷你導航地圖", () => {
+    mapEnabled = miniMap.hidden;
+    localStorage.cheyuMap = mapEnabled ? "on" : "off";
+    toggle.setAttribute("aria-pressed", mapEnabled);
+    if (mapEnabled && (viewMode === "read" || viewport().fit >= zoom)) {
+      setView("write");
+      if (zoom <= viewport().fit) setView("write", 0);
+    }
+    refreshMap(true);
+  });
+  toggle.id = "mapToggle";
+  toggle.setAttribute("aria-pressed", !miniMap.hidden);
   button(foot, "grid-2x2", "四區定位", () => {
     quarters.hidden = !quarters.hidden;
     for (const [i, b] of Array.from(quarters.children).entries())
@@ -2051,6 +2264,7 @@ async function show(fromBelow = false) {
   loading = false;
   drawRail();
   viewKey = "cheyuView:" + current.id + ":" + logical(current, page);
+  refreshMap(true);
   const mode = storedView().mode || previousMode;
   if (mode) setView(mode);
   else {
@@ -2289,6 +2503,7 @@ function beginStroke(e, fromTouch = false) {
   )
     return;
   if (stroke && e.pointerType !== "pen") return;
+  miniMap.classList.add("writing");
   if (!fromTouch) e.preventDefault();
   if (stroke) finishStroke();
   const selection = window.getSelection();
@@ -2328,6 +2543,8 @@ ink.onpointerdown = (e) => {
 ink.onpointermove = move;
 function finishStroke(e) {
   if (!stroke || (e && stroke.pointer !== e.pointerId)) return;
+  miniMap.classList.remove("writing");
+  if (mapDirty) refreshMap();
   stylusTouch = null;
   if (e?.type === "pointerup" && tool < 2) move(e);
   if (activePen) ignoreTouchUntil = performance.now() + 200;
@@ -3279,19 +3496,21 @@ async function overlay(n, raw) {
   if (!window.PDFLib) await script("vendor/pdf-lib.min.js");
   const { PDFDocument, degrees, BlendMode } = PDFLib;
   let doc = await PDFDocument.load(raw, { updateMetadata: false });
-  if (doc.getPageCount() !== n.original || n.pages.length < n.original)
+  if (doc.getPageCount() !== n.original || !n.pages.length)
     throw Error("底稿頁數不符");
   const order = n.pages.map((_, i) => logical(n, i));
+  const originals = order.filter(k => k < n.original).concat(n.removedOriginals || []);
   if (
     new Set(order).size !== order.length ||
-    order.some((k) => !Number.isInteger(k) || k < 0 || k >= order.length)
+    order.some((k) => !Number.isInteger(k) || k < 0 || k >= (n.nextPageId ?? order.length)) ||
+    originals.length !== n.original ||
+    originals.sort((a, b) => a - b).some((id, i) => id !== i)
   )
     throw Error("頁序資料不完整，未覆寫");
-  while (doc.getPageCount() < order.length) doc.addPage([595, 842]);
-  const sheets = doc.getPages().slice();
-  if (order.some((k, i) => k !== i)) {
-    for (let i = order.length - 1; i >= 0; i--) doc.removePage(i);
-    for (let key of order) doc.addPage(sheets[key]);
+  if (order.length !== n.original || order.some((k, i) => k !== i)) {
+    const sheets = doc.getPages().slice();
+    for (let i = sheets.length - 1; i >= 0; i--) doc.removePage(i);
+    for (const key of order) doc.addPage(key < n.original ? sheets[key] : [595, 842]);
   }
   for (let i = 0; i < n.pages.length; i++) {
     if (!n.pages[i].length) continue;
@@ -3365,10 +3584,8 @@ async function mirror(note, out, folder, inkRemote) {
       throw Error("雲端 PDF 已變更，停止覆寫");
     return;
   }
-  let hasInk =
-    n.pages.some((lines) => lines.length) ||
-    n.pages.length > n.original ||
-    n.pageOrder?.some((key, i) => key !== i);
+  const hasInk = hasWriting(n);
+  if (source && mime.startsWith("image/") && n.removedOriginals?.includes(0)) return;
   if (source && !hasInk && source.appProperties?.cnNote !== n.id) return;
   if (source && !full) throw Error("請勾選允許雙向管理原檔，再重新授權");
   let raw = n.src ? bytesFromSource(n) : null;
