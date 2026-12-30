@@ -771,11 +771,13 @@ async function pageOptions(i) {
   if (!n || n.paused || loading || stroke || drag || !n.pages[i]) return;
   flushInk();
   const id = logical(n, i), day = entryAt(n, i);
-  const original = n.src && id < n.original;
+  const monthPage = isMonthPage(n, i);
+  const original = monthPage || (n.src && id < n.original);
   const wait = modal("編輯第 " + (i + 1) + " 頁",
     '<label>頁面名稱<input id="pageName" maxlength="48" placeholder="顯示在左側縮圖上方"></label>' +
     '<label>移到第幾頁<input type="number" inputmode="numeric" id="pagePosition" required min="1"></label>' +
-    (original ? '<p class="hint">此頁使用匯入的文件底稿。</p>' :
+    (monthPage ? '<p class="hint">這是 2027 年 ' + (id + 1) + ' 月的月曆底稿。</p>' :
+      original ? '<p class="hint">此頁使用匯入的文件底稿。</p>' :
       '<label>本頁紙張<select id="pagePaper"><option>橫線</option><option>方格</option><option>空白</option></select></label>') +
     '<div id="pageActions"><button type="button" id="insertPage"></button>' +
     '<button type="button" id="deletePage">刪除此頁</button></div><p class="hint" id="pageNotice"></p>', "儲存");
@@ -821,7 +823,7 @@ async function pageOptions(i) {
     n.nextPageId ??= n.pages.length;
     orderOf(n).splice(i, 1);
     n.pages.splice(i, 1);
-    if (original) (n.removedOriginals ??= []).push(id);
+    if (original && n.src) (n.removedOriginals ??= []).push(id);
     if (n.pageNames) delete n.pageNames[id];
     if (n.pagePapers) delete n.pagePapers[id];
     if (n.pageSpacing) delete n.pageSpacing[id];
@@ -863,12 +865,18 @@ async function pageOptions(i) {
     refreshMap(true);
   }
 }
-$("#rail").hidden = innerWidth < 740 || localStorage.cheyuRail === "off";
-$("#pages").setAttribute("aria-expanded", !$("#rail").hidden);
+function notebookLayout(calendar) {
+  document.body.classList.toggle("monthBook", calendar);
+  $("#monthBar").hidden = !calendar;
+  $("#monthBar").replaceChildren();
+  railUI.hidden = calendar || innerWidth < 740 || localStorage.cheyuRail === "off";
+  $("#pages").setAttribute("aria-expanded", !railUI.hidden);
+}
+notebookLayout(false);
 $("#pages").onclick = () => {
   let r = $("#rail");
   r.hidden = !r.hidden;
-  localStorage.cheyuRail = r.hidden ? "off" : "on";
+  if (!current?.calendarYear) localStorage.cheyuRail = r.hidden ? "off" : "on";
   $("#pages").setAttribute("aria-expanded", !r.hidden);
   drawRail();
   resizeView();
@@ -1028,7 +1036,8 @@ function library() {
     b.append(c, label);
     let s = document.createElement("small");
     s.textContent =
-      (n.diary ? "日記 · " + Object.keys(n.diary.days).length + " 天" : n.pages.length + " 頁") +
+      (n.calendarYear ? n.calendarYear + " 月曆本" :
+       n.diary ? "日記 · " + Object.keys(n.diary.days).length + " 天" : n.pages.length + " 頁") +
       " · " + new Date(n.time).toLocaleDateString("zh-TW");
     b.append(s);
     actions(a, n, tree.get(n.source));
@@ -1107,7 +1116,7 @@ async function persist(n) {
     status("儲存失敗，請匯出");
   }
 }
-function create(name, paper = 0, src = "", count = 1, source = "", diary = null, spacing = newLineSpacing) {
+function create(name, paper = 0, { src = "", count = 1, source = "", diary, spacing = newLineSpacing, calendarYear } = {}) {
   let n = {
     space: target,
     dir: here,
@@ -1123,6 +1132,10 @@ function create(name, paper = 0, src = "", count = 1, source = "", diary = null,
     original: count,
   };
   if (diary) n.diary = diary;
+  if (calendarYear) {
+    n.calendarYear = calendarYear;
+    n.pageNames = Object.fromEntries(n.pages.map((_, m) => [m, (m + 1) + " 月"]));
+  }
   notes.push(n);
   save(n);
   openNote(n, { page: 0 });
@@ -1131,7 +1144,8 @@ $("#add").onclick = async () => {
   const pending = modal(
     "新增筆記",
     '<label>筆記名稱<input autofocus required maxlength="80" id="name" placeholder="例如：日語練習"></label>' +
-    '<div class="journalRow"><label>範本<select id="template"><option value="note">一般筆記</option><option value="diary">日記本</option></select></label><label>紙張<select id="paper"><option>橫線</option><option>方格</option><option>空白</option></select></label></div>' +
+    '<div class="journalRow"><label>範本<select id="template"><option value="note">一般筆記</option><option value="diary">日記本</option><option value="calendar">2027 月曆本</option></select></label><label>紙張<select id="paper"><option>橫線</option><option>方格</option><option>空白</option></select></label></div>' +
+    '<div id="calendarPreview" hidden><canvas aria-label="2027 年 1 月月曆預覽"></canvas><p class="hint">民國 116 年 · 全年 12 頁，含農曆、國定假日、補假與備忘欄。</p></div>' +
     '<div id="diaryOptions" class="journalRow" hidden><label>第一篇日期<input id="firstDate" type="date" min="0001-01-01" max="9999-12-31" disabled required></label><label>日期格式<select id="dateStyle"><option value="zh">年、月、日</option><option value="short">年 / 月 / 日</option></select></label></div>' +
       coverSelector,
     "開始書寫",
@@ -1139,15 +1153,33 @@ $("#add").onclick = async () => {
   fillCovers(4 + (notes.length % illustrated.length));
   spacingControl($("#paper"), newLineSpacing);
   $("#firstDate").value = localDay();
+  let suggestedTitle = false;
+  $("#name").oninput = () => { suggestedTitle = false; };
   $("#template").onchange = () => {
     $("#diaryOptions").hidden = $("#firstDate").disabled = $("#template").value !== "diary";
+    const calendar = $("#template").value === "calendar";
+    $("#calendarPreview").hidden = !calendar;
+    $("#paper").closest("label").hidden = calendar;
+    $("#ruling").hidden = calendar || $("#paper").selectedIndex !== 0;
+    if (calendar) {
+      drawMonth($("#calendarPreview canvas"), 0, 720);
+      if (!$("#name").value.trim()) {
+        $("#name").value = "2027 月曆本";
+        suggestedTitle = true;
+      }
+    } else if (suggestedTitle) {
+      $("#name").value = "";
+      suggestedTitle = false;
+    }
   };
   if (!(await pending)) return;
+  const name = $("#name").value.trim() || "未命名";
+  if ($("#template").value === "calendar")
+    return create(name, 2, { calendarYear: 2027, count: 12 });
   const diary = $("#template").value === "diary"
     ? { format: $("#dateStyle").value, days: { [$("#firstDate").value]: { pages: [0] } } }
     : null;
-  create($("#name").value.trim() || "未命名", $("#paper").selectedIndex, "", 1, "", diary,
-    Number($("#lineSpacing").value));
+  create(name, $("#paper").selectedIndex, { diary, spacing: Number($("#lineSpacing").value) });
 };
 // Dates are local calendar days, never UTC instants. The index links to
 // logical page IDs, so moving a thumbnail does not change the destination.
@@ -1327,10 +1359,159 @@ async function editDay(day = localDay(), editing = false) {
   if (existing && $("#sameDate").value === "open") goToEntry(existing.pages[0]);
   else newDiaryPage(date.value, details);
 }
+// Republic of China year 116. Source: DGPA government office calendar,
+// https://www.dgpa.gov.tw/information?pid=13114&uid=30 (2026-09-30).
+// Dates are local civil dates. Short names fit the cells; the list uses full names.
+const holidays2027 = new Map([
+  [101, ["元旦", "中華民國開國紀念日"]],
+  [204, ["小年夜", "除夕前一日"]],
+  [205, ["除夕"]],
+  [206, ["春節初一"]],
+  [207, ["春節初二"]],
+  [208, ["春節初三"]],
+  [209, ["春節補假", "春節初一補假"]],
+  [210, ["春節補假", "春節初二補假"]],
+  [228, ["和平紀念日"]],
+  [301, ["和平紀念日補假"]],
+  [404, ["兒童節"]],
+  [405, ["清明節"]],
+  [406, ["兒童節補假"]],
+  [430, ["勞動節補假"]],
+  [501, ["勞動節"]],
+  [609, ["端午節"]],
+  [915, ["中秋節"]],
+  [928, ["教師節", "孔子誕辰紀念日（教師節）"]],
+  [1010, ["國慶日"]],
+  [1011, ["國慶日補假"]],
+  [1025, ["臺灣光復紀念日", "臺灣光復暨金門古寧頭大捷紀念日"]],
+  [1224, ["行憲紀念日補假"]],
+  [1225, ["行憲紀念日"]],
+  [1231, ["元旦補假", "民國 117 年開國紀念日補假"]],
+]);
+const monthNames = ["January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"];
+// Gregorian dates of lunar day one, including the previous December.
+const lunarStarts = [[2026,12,9,11],[2027,1,8,12],[2027,2,6,1],[2027,3,8,2],
+  [2027,4,7,3],[2027,5,6,4],[2027,6,5,5],[2027,7,4,6],[2027,8,2,7],
+  [2027,9,1,8],[2027,9,30,9],[2027,10,29,10],[2027,11,28,11],[2027,12,28,12]]
+  .map(([y, m, d, month]) => ({ start: Date.UTC(y, m - 1, d), month }));
+function lunarDate(m, d) {
+  const date = Date.UTC(2027, m, d);
+  const { start, month } = lunarStarts.findLast(a => a.start <= date);
+  return month + "/" + ((date - start) / 86400000 + 1);
+}
+function isMonthPage(n, i) {
+  return n.calendarYear === 2027 && logical(n, i) < 12;
+}
+function drawMonth(canvas, m, width) {
+  canvas.width = width;
+  canvas.height = Math.round(width * .7);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(width / 2400, canvas.height / 1680);
+  const first = new Date(2027, m, 1).getDay(), days = new Date(2027, m + 1, 0).getDate();
+  const rows = Math.ceil((first + days) / 7), top = 220, bottom = 1620;
+  const cellW = 282, cellH = (bottom - top) / rows;
+  const left = col => 52 + col * cellW + (col >= 4 ? 40 : 0);
+  const blue = "#23648d", dark = "#243d51", red = "#ab4334";
+  function label(value, x, y, font, color, align = "left", max = 2400) {
+    ctx.fillStyle = color;
+    ctx.font = font;
+    ctx.textAlign = align;
+    ctx.fillText(value, x, y, max);
+  }
+  function line(x, y, x2, y2, color = "#a3b6c3", thickness = 3.5) {
+    ctx.beginPath();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = thickness;
+    ctx.moveTo(x, y);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, 2400, 1680);
+  label(monthNames[m], 54, 102, "italic 82px Georgia, serif", dark);
+  const monthEnd = 54 + ctx.measureText(monthNames[m]).width;
+  label("·  " + (m + 1) + " 月", monthEnd + 24, 100, "500 50px system-ui", blue);
+  label("民國 116 年", 2110, 99, "38px system-ui", dark, "right");
+  label("2027", 2346, 102, "78px Georgia, serif", blue, "right");
+  const headers = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Memo"];
+  for (let col = 0; col < 8; col++) {
+    const x = left(col), weekend = col === 0 || col === 6;
+    ctx.fillStyle = weekend ? "#dcecf5" : "#edf3f6";
+    ctx.fillRect(x, 138, cellW, top - 138);
+    const heading = headers[col] + "  " + (col === 7 ? "備忘" : weekdays[col]);
+    label(heading, x + cellW / 2, 192, "600 33px system-ui", weekend ? blue : dark, "center", cellW - 22);
+    if (weekend) {
+      ctx.fillStyle = "#f6fafd";
+      ctx.fillRect(x, top, cellW, bottom - top);
+    }
+  }
+  for (let d = 1; d <= days; d++) {
+    const slot = first + d - 1, col = slot % 7;
+    const x = left(col), y = top + Math.floor(slot / 7) * cellH;
+    const holiday = holidays2027.get((m + 1) * 100 + d);
+    if (holiday) {
+      ctx.fillStyle = "#fff5ef";
+      ctx.fillRect(x, y, cellW, cellH);
+    }
+    label(d, x + 16, y + 58, "bold 53px Georgia, serif",
+      holiday ? red : col === 0 || col === 6 ? blue : dark);
+    label(lunarDate(m, d), x + cellW - 15, y + 50, "30px system-ui", "#627889", "right");
+    if (holiday) label(holiday[0], x + 16, y + 100, "600 32px system-ui", red, "left", cellW - 30);
+  }
+  for (let y = top + 62; y < bottom - 18; y += 62)
+    line(left(7) + 16, y, left(7) + cellW - 16, y, "#c8d6df");
+  for (const start of [0, 4]) {
+    const x = left(start), end = x + 4 * cellW;
+    for (let i = 0; i <= 4; i++) line(x + i * cellW, 138, x + i * cellW, bottom);
+    line(x, 138, end, 138);
+    line(x, top, end, top, "#698ba2", 4);
+    for (let i = 1; i < rows; i++) {
+      const y = top + i * cellH;
+      line(x, y, start ? left(7) : end, y);
+    }
+    line(x, bottom, end, bottom);
+  }
+}
+function monthControls(bar) {
+  bar.replaceChildren();
+  const pick = document.createElement("select");
+  pick.id = "monthPicker";
+  pick.setAttribute("aria-label", "跳到月份");
+  const id = logical(current, page);
+  if (id >= 12) pick.add(new Option("跳到月份", ""));
+  for (let m = 0; m < 12; m++)
+    if (position(current, m) >= 0)
+      pick.add(new Option("2027 年 " + (m + 1) + " 月", m, false, m === id));
+  pick.onchange = () => {
+    if (pick.value !== "" && !stroke && !loading) goToEntry(Number(pick.value));
+  };
+  bar.append(pick);
+  button(bar, "calendar-days", "國定假日與補假", () => {
+    const list = $("#holidayList");
+    list.replaceChildren();
+    for (const [key, [short, full]] of holidays2027) {
+      const m = Math.floor(key / 100) - 1, d = key % 100;
+      const date = (m + 1) + "/" + d + "（" + weekdays[new Date(2027, m, d).getDay()] + "）";
+      const b = button(list, "", date + (full || short), () => {
+        $("#holidayIndex").close();
+        goToEntry(m);
+      });
+      b.disabled = position(current, m) < 0;
+      const stamp = document.createElement("span");
+      stamp.textContent = date;
+      b.append(stamp, full || short);
+    }
+    $("#holidayIndex").showModal();
+    $("#holidayIndex").scrollTop = 0;
+  }, false, "國定假日與補假");
+  icons();
+}
 function diaryControls() {
   const bar = $("#journalBar");
   bar.replaceChildren();
   bar.hidden = !current.diary;
+  if (current.calendarYear) return monthControls($("#monthBar"));
   if (bar.hidden) return;
   const day = entryAt(current, page);
   button(bar, "calendar-days", "日記目錄", openIndex, false, "目錄");
@@ -1372,7 +1553,7 @@ async function ingest(blob, name, source) {
     im.src = src;
     await im.decode();
   }
-  create(name, 2, src, count, source);
+  create(name, 2, { src, count, source });
 }
 $("#upload").onclick = () => $("#file").click();
 $("#file").onchange = async (e) => {
@@ -1397,6 +1578,7 @@ async function openNote(n, place = {}) {
   document.body.classList.remove("drawer");
 
   const reusePDF = current === n ? pdf : null;
+  if (current !== n) notebookLayout(!!n.calendarYear);
   current = n;
   backLabel();
   const indexOnOpen = n.diary && place.page == null;
@@ -1444,6 +1626,7 @@ $("#back").onclick = () => {
   backLabel();
   linkLayer.replaceChildren();
   current = null;
+  notebookLayout(false);
   drawRail();
   setTimeout(wake, 200);
   $("#home").hidden = false;
@@ -1452,6 +1635,8 @@ $("#back").onclick = () => {
   library();
 };
 async function background(canvas, n, p, doc, limit = 2200) {
+  if (isMonthPage(n, p))
+    return drawMonth(canvas, logical(n, p), limit === 2200 ? 2400 : limit);
   let ctx = canvas.getContext("2d"),
     img,
     pg,
@@ -2108,7 +2293,7 @@ function visibleArea() {
   if (quadrant !== null) return { ...quarterCenter(quadrant), w: .5, h: .5 };
   const r = sheet.getBoundingClientRect(), d = desk.getBoundingClientRect();
   const left = Math.max(r.left, d.left), right = Math.min(r.right, d.left + desk.clientWidth);
-  const top = Math.max(r.top, d.top), bottom = Math.min(r.bottom, $("footer").getBoundingClientRect().top);
+  const top = Math.max(r.top, d.top), bottom = Math.min(r.bottom, deskBottom(d));
   return { u: ((left + right) / 2 - r.left) / r.width,
     v: ((top + bottom) / 2 - r.top) / r.height,
     w: (right - left) / r.width, h: (bottom - top) / r.height };
@@ -2155,7 +2340,7 @@ function navigateMap(e) {
   if (quadrant !== null) positionQuarter({ u, v });
   else {
     const r = sheet.getBoundingClientRect(), d = desk.getBoundingClientRect();
-    const bottom = $("footer").getBoundingClientRect().top;
+    const bottom = deskBottom(d);
     desk.scrollLeft += r.left + u * r.width - d.left - desk.clientWidth / 2;
     desk.scrollTop += r.top + v * r.height - (d.top + bottom) / 2;
     viewMode = "write";
@@ -2188,11 +2373,16 @@ function clearQuarter() {
   sheet.style.clipPath = "";
   desk.style.paddingInline = "";
 }
+// The calendar's navigation strip sits beside the paper in landscape.
+function deskBottom(bounds) {
+  const foot = $("footer").getBoundingClientRect();
+  return foot.left >= bounds.right - 1 ? bounds.bottom : foot.top;
+}
 function viewport() {
   const r = desk.getBoundingClientRect(), css = getComputedStyle(desk);
   const w = desk.clientWidth - 2 * parseFloat(css.paddingLeft);
   const h = Math.max(1, Math.min(r.bottom - parseFloat(css.paddingBottom),
-    $("footer").getBoundingClientRect().top - 8) - r.top - parseFloat(css.paddingTop));
+    deskBottom(r) - 8) - r.top - parseFloat(css.paddingTop));
   return {
     x: r.left + desk.clientWidth / 2, y: r.top + parseFloat(css.paddingTop) + h / 2,
     fit: Math.min(w, h * ink.width / ink.height) / Math.min(desk.clientWidth - 32, 900),
@@ -2326,7 +2516,7 @@ async function show(fromBelow = false) {
   drawRail();
   viewKey = "cheyuView:" + current.id + ":" + logical(current, page);
   refreshMap(true);
-  const mode = storedView().mode || previousMode;
+  const mode = storedView().mode || previousMode || (isMonthPage(current, page) ? "read" : "");
   if (mode) setView(mode);
   else {
     desk.scrollLeft = 0;
@@ -2733,14 +2923,16 @@ function togglePalette() {
   $("#customInk").value = color || colors[0];
   b.setAttribute("aria-expanded", "true");
   inkPalette.hidden = false;
-  const top = r.bottom + 6;
+  const side = !!current?.calendarYear;
+  inkPalette.style.maxHeight = "";
+  const top = side ? Math.max(8, Math.min(r.top, innerHeight - inkPalette.offsetHeight - 8)) : r.bottom + 6;
   inkPalette.style.top = top + "px";
   inkPalette.style.maxHeight = Math.max(46, innerHeight - top - 8) + "px";
   const width = inkPalette.offsetWidth;
   inkPalette.style.left =
     Math.max(
       8,
-      Math.min(innerWidth - width - 8, r.left + (r.width - width) / 2),
+      Math.min(innerWidth - width - 8, side ? r.right + 10 : r.left + (r.width - width) / 2),
     ) + "px";
 }
 document.addEventListener(
@@ -2809,7 +3001,12 @@ function toolbar() {
     range.value = sizes[tool];
     range.setAttribute("aria-label", "粗細");
     range.oninput = () => (sizes[tool] = +range.value);
-    bar.append(range);
+    if (current.calendarYear) {
+      const holder = document.createElement("div");
+      holder.className = "verticalSize";
+      holder.append(range);
+      bar.append(holder);
+    } else bar.append(range);
   }
   button(bar, "undo-2", "復原", () => restore(false)).id = "undo";
   button(bar, "redo-2", "重做／還原擦除", () => restore(true)).id = "redo";
@@ -2842,7 +3039,10 @@ function toolbar() {
     page--;
     show();
   }).disabled = !page;
-  foot.append(page + 1 + " / " + current.pages.length);
+  const counter = document.createElement("span");
+  counter.className = "pageCount";
+  counter.textContent = page + 1 + " / " + current.pages.length;
+  foot.append(counter);
   button(foot, "chevron-right", "下一頁", () => {
     page++;
     show();

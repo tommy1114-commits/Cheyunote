@@ -1761,9 +1761,162 @@ body:has(#home:not([hidden])) #state:before {
 .spacingScope { min-height: 44px; margin-top: 5px; font-size: 14px; }
 #allRuled { flex: none; width: 21px; height: 21px; min-height: 0; margin: 0 4px 0 0; accent-color: var(--green); }
 #ruling .hint { margin: 0; }
+#calendarPreview { margin: 0 auto 14px; }
+#calendarPreview canvas { border: 1px solid var(--line); border-radius: 8px; }
+#monthPicker { min-width: 130px; padding: 0 8px; border-radius: 12px; color: #185645; }
+#holidayIndex { width: min(530px, 94vw); padding-top: 0; }
+#holidayIndex form { position: sticky; top: 0; background: white; padding: 16px 0 8px; }
+#holidayTitle { margin: 0; font-size: 20px; }
+#holidayIndex a { color: #065e53; }
+#holidayList button {
+  display: grid;
+  grid-template-columns: 105px 1fr;
+  text-align: left;
+  width: 100%;
+  padding: 10px 0;
+  white-space: normal;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+#holidayList span { color: #ab4334; font-weight: 650; font-variant-numeric: tabular-nums; }
 footer { white-space: nowrap; }
 @media (max-width: 480px) {
   footer { justify-content: flex-start; padding-inline: 2px; }
   footer button { padding-inline: 5px; min-width: 34px; }
   #ratio { min-width: 48px; }
+}
+
+/* Calendar spreads: reserve the long edges for the paper. */
+.monthBook header {
+  min-height: 48px;
+  padding: 2px 10px;
+  gap: 5px;
+}
+.monthBook #title { max-width: 24vw; }
+#monthBar { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+#monthBar button { gap: 6px; color: var(--green); font-size: 14px; }
+#monthBar #monthPicker {
+  min-width: 0;
+  font-weight: 600;
+  border-color: transparent;
+  background-color: #eff6f5;
+  min-height: 38px;
+}
+.monthBook #editor {
+  --toolSpace: 68px;
+  --navSpace: 0px;
+}
+.monthBook #editor #rail {
+  top: 0;
+  left: var(--toolSpace);
+  margin: 0;
+  background: #e9eef4;
+}
+.monthBook #desk {
+  margin-left: calc(var(--toolSpace) + var(--rail));
+  margin-right: var(--navSpace);
+  padding: 8px 6px 74px;
+  display: flex;
+  flex-direction: column;
+}
+.monthBook #sheet { flex: none; }
+.monthBook #editor #bar {
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  margin: 0;
+  padding: 5px 4px;
+  width: 56px;
+  max-height: calc(100% - 12px);
+  flex-flow: column nowrap;
+  justify-content: flex-start;
+  gap: 1px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+  font-size: 13px;
+}
+.monthBook #bar button {
+  padding: 0;
+  width: 44px;
+  min-width: 0;
+  min-height: 44px;
+}
+.monthBook #bar #redo {
+  margin: 0 0 3px;
+  border: none;
+  border-bottom: 1px solid var(--line);
+}
+.monthBook #bar #inkColor { gap: 3px; }
+.monthBook #bar #inkColor:after { transform: rotate(-45deg); }
+.monthBook #bar .verticalSize {
+  height: 82px;
+  width: 44px;
+  display: grid;
+  place-items: center;
+}
+.monthBook #bar .verticalSize input {
+  width: 76px;
+  height: 44px;
+  margin: 0;
+  transform: translateX(-16px) rotate(-90deg);
+}
+.monthBook #bar #linkSelection, .monthBook #bar #copyInk {
+  flex-direction: column;
+  padding: 4px 0;
+  font-size: 12px;
+  gap: 2px;
+}
+.monthBook #bar #linkSelection span { width: 2em; white-space: normal; line-height: 1.15; }
+.monthBook #bar #lassoHint { display: none; }
+.monthBook #miniMap { right: calc(var(--navSpace) + 12px); }
+@media (max-height: 749px) {
+  .monthBook #bar .quick:nth-of-type(n+11) { display: none; }
+}
+@media (max-height: 665px) {
+  .monthBook #bar .quick { display: none; }
+}
+@media (min-aspect-ratio: 5/4) and (min-width: 740px) {
+  .monthBook #editor { --navSpace: 68px; }
+  .monthBook #desk { padding-bottom: 8px; }
+  .monthBook footer {
+    width: 56px;
+    right: 6px;
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+    max-height: calc(100% - 12px);
+    flex-flow: column nowrap;
+    justify-content: flex-start;
+    overflow: hidden auto;
+    scrollbar-width: none;
+    padding: 5px 4px;
+    gap: 1px;
+  }
+  .monthBook footer button, .monthBook footer #ratio {
+    width: 44px;
+    min-width: 0;
+    padding: 0;
+    font-size: 14px;
+  }
+  .monthBook .pageCount { font-size: 13px; font-variant-numeric: tabular-nums; }
+  .monthBook footer #pasteInk { font-size: 0; gap: 0; }
+  .monthBook #quarters { right: 72px; bottom: 12px; }
+}
+@media (max-width: 870px) {
+  .monthBook #monthBar button { font-size: 0; gap: 0; }
+  .monthBook #returnLabel { display: none; }
+}
+@media (max-width: 640px) {
+  .monthBook header { padding-inline: 3px; gap: 0; flex-wrap: nowrap; }
+  .monthBook header button { min-width: 36px; width: 38px; padding: 0; }
+  .monthBook #title { display: none; }
+  .monthBook #monthPicker { font-size: 13px; padding-inline: 3px; }
+  .monthBook #state { min-width: 0; max-width: 65px; line-height: 1.2; }
+  .monthBook #state:before { display: none; }
+  .monthBook #bar .quick:nth-of-type(n+11) { display: none; }
+  .monthBook #editor { --toolSpace: 56px; }
+  .monthBook #editor #bar { left: 2px; width: 50px; padding-inline: 2px; max-height: calc(100% - 84px); top: calc(50% - 36px); }
+  .monthBook #resume { padding: 0; white-space: normal; min-width: 32px; }
 }
