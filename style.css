@@ -1491,3 +1491,58 @@ body:has(#home:not([hidden])) #state:before {
     box-shadow: 0 2px 9px #164f681a;
   }
 }
+
+#rail button:has(.pageGrip) {
+  touch-action: none;
+  gap: 4px;
+  margin-bottom: 6px;
+  position: relative;
+}
+#rail .pageGrip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  cursor: grab;
+  border-radius: 10px;
+}
+#rail .pageGrip svg {
+  width: 16px;
+  height: 16px;
+  opacity: 0.78;
+}
+#rail .on .pageGrip {
+  color: #005b53;
+  background: #d5ebe9;
+}
+#rail button.moving {
+  opacity: 0.36;
+}
+#rail .above:before,
+#rail .below:after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 4px;
+  background: #078878;
+  top: -5px;
+}
+#rail .below:after {
+  top: auto;
+  bottom: -5px;
+}
+.pageGhost {
+  position: fixed;
+  z-index: 30;
+  background: #095e56;
+  color: white;
+  pointer-events: none;
+  border-radius: 12px;
+  box-shadow: 0 4px 18px #10293844;
+  padding: 12px 14px;
+  font-size: 14px;
+}

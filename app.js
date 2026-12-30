@@ -246,7 +246,11 @@ const palettes = [
 ];
 const opening = new Set();
 function hasWriting(n) {
-  return n.pages.length > n.original || n.pages.some((p) => p.length);
+  return (
+    n.pageOrder?.some((k, i) => k !== i) ||
+    n.pages.length > n.original ||
+    n.pages.some((p) => p.length)
+  );
 }
 function chooseNotes(items, remoteIds) {
   let winners = new Map();
@@ -501,7 +505,175 @@ function preview(container, n, p, doc) {
   container.append(canvas);
   lazy.observe(canvas);
 }
+// Stable logical page numbers match the original file and all pre-5.4 links.
+// pages[] stays in display order. pageOrder maps display index to logical index.
+function logical(n, i) {
+  return n.pageOrder?.[i] ?? i;
+}
+function position(n, id) {
+  return n.pageOrder ? n.pageOrder.indexOf(id) : id;
+}
+function orderOf(n) {
+  return (n.pageOrder ??= n.pages.map((_, i) => i));
+}
+function addBlank(n, at) {
+  const keys = orderOf(n);
+  keys.splice(at, 0, n.pages.length);
+  n.pages.splice(at, 0, []);
+  return at;
+}
+const railUI = $("#rail");
+let drag = null,
+  suppressClick = 0;
+function movePage(from, to, focus = false) {
+  if (
+    !current ||
+    current.paused ||
+    stroke ||
+    loading ||
+    from === to ||
+    !current.pages[from] ||
+    !current.pages[to]
+  )
+    return;
+  const order = orderOf(current),
+    view = logical(current, page);
+  flushInk();
+  for (const list of [order, current.pages])
+    list.splice(to, 0, ...list.splice(from, 1));
+  page = position(current, view);
+  save();
+  backLabel();
+  renderLinks();
+  toolbar();
+  drawRail();
+  const b = railUI.children[to];
+  if (focus) b.focus({ preventScroll: true });
+  b.scrollIntoView({ block: "nearest" });
+}
+function cancelDrag() {
+  if (!drag) return;
+  clearTimeout(drag.timer);
+  cancelAnimationFrame(drag.frame);
+  drag.b.classList.remove("moving");
+  drag.ghost?.remove();
+  railUI
+    .querySelectorAll(".above,.below")
+    .forEach((b) => b.classList.remove("above", "below"));
+  drag = null;
+}
+function trackPage() {
+  if (!drag?.ghost) return;
+  const d = drag,
+    r = railUI.getBoundingClientRect();
+  if (d.y < r.top + 34) railUI.scrollTop -= 7;
+  else if (d.y > r.bottom - 34) railUI.scrollTop += 7;
+  d.ghost.style.top = d.y - 28 + "px";
+  let to = 0;
+  for (const el of railUI.children) {
+    const box = el.getBoundingClientRect();
+    if (d.y > box.top + box.height * (to < d.from ? 0.95 : 0.05)) to++;
+  }
+  if (to > d.from) to--;
+  if (d.to !== to) {
+    railUI.children[d.to]?.classList.remove("above", "below");
+    d.to = to;
+    if (to !== d.from)
+      railUI.children[to].classList.add(to > d.from ? "below" : "above");
+  }
+  d.frame = requestAnimationFrame(trackPage);
+}
+function startDrag() {
+  if (!drag || drag.scroll) return;
+  const d = drag;
+  d.ghost = document.createElement("div");
+  d.ghost.className = "pageGhost";
+  d.ghost.textContent = "第 " + (d.from + 1) + " 頁";
+  d.ghost.style.left = railUI.getBoundingClientRect().left + 10 + "px";
+  document.body.append(d.ghost);
+  d.b.classList.add("moving");
+  trackPage();
+}
+railUI.addEventListener("pointerdown", (e) => {
+  const b = e.target.closest("button");
+  if (
+    !b ||
+    current?.paused ||
+    !current ||
+    stroke ||
+    loading ||
+    drag ||
+    e.button !== 0 ||
+    current.pages.length < 2
+  )
+    return;
+  suppressClick = 0;
+  const from = Array.from(railUI.children).indexOf(b);
+  b.setPointerCapture(e.pointerId);
+  drag = {
+    b,
+    from,
+    to: from,
+    start: e.clientY,
+    y: e.clientY,
+    id: e.pointerId,
+    instant: e.pointerType !== "touch" || !!e.target.closest(".pageGrip"),
+  };
+  if (!drag.instant) drag.timer = setTimeout(startDrag, 340);
+});
+railUI.addEventListener("pointermove", (e) => {
+  if (!drag || drag.id !== e.pointerId) return;
+  const d = drag,
+    last = d.y;
+  d.y = e.clientY;
+  if (!d.ghost && Math.abs(d.y - d.start) > 5) {
+    if (d.instant) startDrag();
+    else {
+      clearTimeout(d.timer);
+      d.scroll = true;
+    }
+  }
+  if (d.scroll) railUI.scrollTop += last - d.y;
+});
+function releaseDrag(e) {
+  if (!drag || drag.id !== e.pointerId) return;
+  const d = drag;
+  if (d.ghost || d.scroll) suppressClick = performance.now() + 350;
+  if (d.ghost) {
+    cancelAnimationFrame(d.frame);
+    d.y = e.clientY;
+    trackPage();
+  }
+  cancelDrag();
+  if (d.ghost && e.type === "pointerup") movePage(d.from, d.to);
+}
+for (const t of ["pointerup", "pointercancel", "lostpointercapture"])
+  railUI.addEventListener(t, releaseDrag);
+railUI.addEventListener(
+  "click",
+  (e) => {
+    if (e.detail && performance.now() < suppressClick) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      suppressClick = 0;
+    }
+  },
+  true,
+);
+window.addEventListener("blur", cancelDrag);
+railUI.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    cancelDrag();
+    return;
+  }
+  if (!e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+  const i = Array.from(railUI.children).indexOf(e.target.closest("button"));
+  e.preventDefault();
+  movePage(i, i + (e.key === "ArrowDown" ? 1 : -1), true);
+});
+
 function drawRail() {
+  cancelDrag();
   let rail = $("#rail");
   rail.querySelectorAll("canvas").forEach((c) => lazy.unobserve(c));
   rail.replaceChildren();
@@ -521,7 +693,18 @@ function drawRail() {
     );
     b.setAttribute("aria-current", i === page ? "page" : "false");
     preview(b, current, i, pdf);
-    b.append(String(i + 1));
+    let number = document.createElement("span");
+    number.textContent = String(i + 1);
+    if (!current.paused && current.pages.length > 1) {
+      number.className = "pageGrip";
+      number.insertAdjacentHTML(
+        "afterbegin",
+        '<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 6H17M3 10H17M3 14H17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+      );
+      b.title += " · 拖曳頁碼以排序，或按 Alt + ↑ / ↓";
+      b.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+    }
+    b.append(number);
   });
   rail.querySelector(".on")?.scrollIntoView({ block: "nearest" });
 }
@@ -885,7 +1068,7 @@ $("#back").onclick = () => {
       parent = activeTarget(place.id);
     if (parent) {
       tool = place.tool;
-      openNote(parent, place);
+      openNote(parent, { ...place, page: position(parent, place.page) });
       return;
     }
   }
@@ -906,9 +1089,9 @@ async function background(canvas, n, p, doc, limit = 2200) {
     v;
   canvas.width = 1600;
   canvas.height = 2262;
-  if (n.src && p < n.original) {
+  if (n.src && logical(n, p) < n.original) {
     if (doc) {
-      pg = await doc.getPage(p + 1);
+      pg = await doc.getPage(logical(n, p) + 1);
       v = pg.getViewport({
         scale:
           limit /
@@ -1018,7 +1201,8 @@ function renderLinks() {
   const h = (800 * ink.height) / ink.width;
   for (const { link, l, r, t, b } of groups.values()) {
     if (!Number.isFinite(l)) continue;
-    const dest = activeTarget(link.target);
+    const dest = activeTarget(link.target),
+      number = dest ? position(dest, link.page) + 1 : 0;
     let area = document.createElement("div");
     area.className = "linkedText";
     area.style.left = l / 8 + "%";
@@ -1028,12 +1212,12 @@ function renderLinks() {
     area.link = link;
     linkLayer.append(area);
     let label = dest
-      ? "開啟 " + dest.name + " 第 " + (link.page + 1) + " 頁"
+      ? "開啟 " + dest.name + " 第 " + number + " 頁"
       : "連結筆記目前無法開啟";
     let btn = button(linkLayer, "link-2", label, () => follow(link));
     if (link.target === current.id) {
       btn.classList.add("pageLink");
-      btn.append(String(link.page + 1));
+      btn.append(String(number));
     }
     btn.style.left = "clamp(0px, " + r / 8 + "% , 100% - 44px)";
     btn.style.top =
@@ -1069,7 +1253,7 @@ function backLabel() {
   const same = parent?.id === current?.id;
   b.title = parent
     ? same
-      ? "返回第 " + (parent.page + 1) + " 頁"
+      ? "返回第 " + (position(current, parent.page) + 1) + " 頁"
       : "返回 " + parent.name
     : "回筆記庫";
   b.setAttribute("aria-label", b.title);
@@ -1078,14 +1262,14 @@ function backLabel() {
 function follow(link) {
   if (stroke || loading || !current) return;
   let dest = activeTarget(link.target);
-  if (!dest || !dest.pages[link.page])
+  if (!dest || !dest.pages[position(dest, link.page)])
     return alert(
       "找不到連結的筆記或頁面。請先同步，或用套索圈選文字後修改連結。",
     );
   trail.push({
     id: current.id,
     name: current.name,
-    page,
+    page: logical(current, page),
     zoom,
     x: desk.scrollLeft,
     y: desk.scrollTop,
@@ -1094,7 +1278,7 @@ function follow(link) {
   if (trail.length > 25) trail.shift();
   flushInk();
   tool = 0;
-  openNote(dest, { page: link.page });
+  openNote(dest, { page: position(dest, link.page) });
 }
 // Internal clipboard holds only a snapshot of ink, never an entire notebook.
 let inkClip = null;
@@ -1134,10 +1318,15 @@ async function copySelection() {
   owner.pages.forEach((_, i) => {
     if (i !== sourcePage) dest.add(new Option("第 " + (i + 1) + " 頁", i));
   });
-  mode.disabled = !dest.options.length;
-  $("#tocInfo").textContent = mode.disabled
-    ? "請先加頁，才能複製到其他頁。"
-    : "自動加上連回第 " + (sourcePage + 1) + " 頁的連結。";
+  dest.add(new Option("＋ 在最前面新增目錄頁", "first"));
+  const explain = () => {
+    $("#tocInfo").textContent =
+      "自動連回第 " +
+      (sourcePage + (dest.value === "first" ? 2 : 1)) +
+      " 頁的原始內容。";
+  };
+  dest.onchange = explain;
+  explain();
   $("#copyOptions").onchange = () => {
     $("#tocChoice").hidden = !mode.checked;
     $("dialog .primary").textContent = mode.checked ? "複製並前往目錄" : "複製";
@@ -1151,14 +1340,17 @@ async function copySelection() {
     $("#pasteInk").focus({ preventScroll: true });
     return;
   }
-  const index = Number(dest.value);
-  if (!owner.pages[index] || index === sourcePage) return;
+  const origin = logical(owner, sourcePage),
+    first = dest.value === "first";
+  const index = first ? addBlank(owner, 0) : Number(dest.value);
+  if (!owner.pages[index] || (!first && index === sourcePage)) return;
+  if (first) save(owner);
   page = index;
   zoom = 1;
   desk.scrollLeft = 0;
   await show();
   if (owner !== current || page !== index || owner.paused) return;
-  insertClip(clip, { target: owner.id, page: sourcePage, group: uid() });
+  insertClip(clip, { target: owner.id, page: origin, group: uid() });
 }
 function insertClip(clip, link = null) {
   if (!clip || !current || stroke || loading || current.paused) return;
@@ -1285,7 +1477,7 @@ async function linkSelection() {
               "第 " + (i + 1) + " 頁",
               i,
               false,
-              n.id === existing?.target && i === existing.page,
+              n.id === existing?.target && logical(n, i) === existing.page,
             ),
           ),
       );
@@ -1330,8 +1522,8 @@ async function linkSelection() {
     notes.push(note);
     id = note.id;
   }
-  const link = { group: uid(), target: id, page: p };
   if (!activeTarget(id)) return alert("筆記已變更，請重新選擇。");
+  const link = { group: uid(), target: id, page: logical(activeTarget(id), p) };
   editSelection((s) => ({ ...s, link }));
   follow(link);
 }
@@ -2045,7 +2237,7 @@ function toolbar() {
     show();
   }).disabled = page === current.pages.length - 1;
   button(foot, "file-plus", "加頁", () => {
-    page = current.pages.push([]) - 1;
+    page = addBlank(current, current.pages.length);
     save();
     show();
   });
@@ -2698,9 +2890,21 @@ async function overlay(n, raw) {
   let doc = await PDFDocument.load(raw, { updateMetadata: false });
   if (doc.getPageCount() !== n.original || n.pages.length < n.original)
     throw Error("底稿頁數不符");
+  const order = n.pages.map((_, i) => logical(n, i));
+  if (
+    new Set(order).size !== order.length ||
+    order.some((k) => !Number.isInteger(k) || k < 0 || k >= order.length)
+  )
+    throw Error("頁序資料不完整，未覆寫");
+  while (doc.getPageCount() < order.length) doc.addPage([595, 842]);
+  const sheets = doc.getPages().slice();
+  if (order.some((k, i) => k !== i)) {
+    for (let i = order.length - 1; i >= 0; i--) doc.removePage(i);
+    for (let key of order) doc.addPage(sheets[key]);
+  }
   for (let i = 0; i < n.pages.length; i++) {
-    if (i < n.original && !n.pages[i].length) continue;
-    let pg = i < n.original ? doc.getPage(i) : doc.addPage([595, 842]);
+    if (!n.pages[i].length) continue;
+    let pg = doc.getPage(i);
     let box = pg.getCropBox(),
       rot = (pg.getRotation().angle + 360) % 360;
     let w = rot % 180 ? box.height : box.width,
@@ -2771,7 +2975,9 @@ async function mirror(note, out, folder, inkRemote) {
     return;
   }
   let hasInk =
-    n.pages.some((lines) => lines.length) || n.pages.length > n.original;
+    n.pages.some((lines) => lines.length) ||
+    n.pages.length > n.original ||
+    n.pageOrder?.some((key, i) => key !== i);
   if (source && !hasInk && source.appProperties?.cnNote !== n.id) return;
   if (source && !full) throw Error("請勾選允許雙向管理原檔，再重新授權");
   let raw = n.src ? bytesFromSource(n) : null;
@@ -3178,3 +3384,4 @@ if (returned) {
   $("#pick").disabled = true;
   await finishAuth();
 } else if (settings()) wake();
+
