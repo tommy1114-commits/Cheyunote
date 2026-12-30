@@ -1732,6 +1732,35 @@ body:has(#home:not([hidden])) #state:before {
 #miniMap:active #mapWindow { cursor: grabbing; }
 #miniMap.writing { opacity: 0; pointer-events: none; }
 #mapToggle[aria-pressed="true"] { color: #065e53; background: #def2ef; }
+#ruling { margin: 0 0 14px; }
+#ruling label[for] { display: flex; align-items: center; gap: 10px; }
+#spacingValue { color: var(--green); font-weight: 650; font-variant-numeric: tabular-nums; }
+.spacingSlider, .spacingPresets, .spacingScope {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#lineSpacing {
+  flex: 1;
+  padding: 0;
+  margin: 0 10px 0 0;
+  accent-color: var(--green);
+  cursor: pointer;
+}
+.spacingPreview {
+  width: 82px;
+  height: 56px;
+  margin-top: -18px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: repeating-linear-gradient(white 0 calc(var(--gap) - 1px), #a9c2d4 calc(var(--gap) - 1px) var(--gap));
+}
+.spacingPresets { margin-top: 4px; }
+.spacingPresets button { flex: 1; padding: 0 4px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.spacingPresets [aria-pressed="true"] { background: #def2ef; color: var(--green); border-color: #71b5a8; font-weight: 700; }
+.spacingScope { min-height: 44px; margin-top: 5px; font-size: 14px; }
+#allRuled { flex: none; width: 21px; height: 21px; min-height: 0; margin: 0 4px 0 0; accent-color: var(--green); }
+#ruling .hint { margin: 0; }
 footer { white-space: nowrap; }
 @media (max-width: 480px) {
   footer { justify-content: flex-start; padding-inline: 2px; }

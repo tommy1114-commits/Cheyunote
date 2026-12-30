@@ -727,6 +727,45 @@ function drawRail() {
   });
   rail.querySelector(".on")?.scrollIntoView({ block: "nearest" });
 }
+// Percent of the original 72-unit ruling. Older notes keep their original grid.
+const newLineSpacing = 150;
+function lineSpacing(n, id) {
+  const value = n.pageSpacing?.[id] ?? n.lineSpacing;
+  return Number.isFinite(value) ? Math.max(75, Math.min(250, value)) : 100;
+}
+function spacingControl(paper, value, editing = false) {
+  const box = document.createElement("div");
+  box.id = "ruling";
+  box.innerHTML =
+    '<label for="lineSpacing">橫線間距 <output id="spacingValue" for="lineSpacing"></output></label>' +
+    '<div class="spacingSlider"><input type="range" min="75" max="250" step="5" id="lineSpacing">' +
+    '<div class="spacingPreview" aria-hidden="true"></div></div>' +
+    '<div class="spacingPresets"></div>' +
+    (editing ? '<label class="spacingScope"><input id="allRuled" type="checkbox">套用到整本橫線頁，含之後新增的頁面</label>' +
+      '<p class="hint">只調整底線，已寫的字會留在原位。</p>' : "");
+  (paper.closest(".journalRow") || paper.closest("label")).after(box);
+  const slider = $("#lineSpacing"), presets = $(".spacingPresets");
+  function update() {
+    const percent = Number(slider.value);
+    $("#spacingValue").value = percent + "%";
+    box.style.setProperty("--gap", 10 * percent / 100 + "px");
+    for (const b of presets.children)
+      b.setAttribute("aria-pressed", b.value === slider.value);
+  }
+  for (const percent of [100, 125, 150, 200]) {
+    const b = button(presets, "", percent + "%", () => {
+      slider.value = percent;
+      update();
+    }, false, percent + "%");
+    b.type = "button";
+    b.value = percent;
+  }
+  slider.value = value;
+  slider.oninput = update;
+  paper.onchange = () => { box.hidden = paper.selectedIndex !== 0; };
+  paper.onchange();
+  update();
+}
 async function pageOptions(i) {
   const n = current;
   if (!n || n.paused || loading || stroke || drag || !n.pages[i]) return;
@@ -743,7 +782,10 @@ async function pageOptions(i) {
   $("#pageName").value = n.pageNames?.[id] || "";
   $("#pagePosition").value = i + 1;
   $("#pagePosition").max = n.pages.length;
-  if (!original) $("#pagePaper").selectedIndex = n.pagePapers?.[id] ?? n.paper;
+  if (!original) {
+    $("#pagePaper").selectedIndex = n.pagePapers?.[id] ?? n.paper;
+    spacingControl($("#pagePaper"), lineSpacing(n, id), true);
+  }
   const onlyPage = n.pages.length === 1;
   const lastDay = day && n.diary.days[day].pages.length === 1 && Object.keys(n.diary.days).length === 1;
   $("#deletePage").disabled = !!(onlyPage || lastDay);
@@ -782,6 +824,7 @@ async function pageOptions(i) {
     if (original) (n.removedOriginals ??= []).push(id);
     if (n.pageNames) delete n.pageNames[id];
     if (n.pagePapers) delete n.pagePapers[id];
+    if (n.pageSpacing) delete n.pageSpacing[id];
     if (day) {
       const entry = n.diary.days[day];
       entry.pages = entry.pages.filter(key => key !== id);
@@ -798,11 +841,24 @@ async function pageOptions(i) {
   const name = $("#pageName").value.trim();
   if (name) (n.pageNames ??= {})[id] = name;
   else if (n.pageNames) delete n.pageNames[id];
+  const ruled = !original && $("#pagePaper").selectedIndex === 0;
+  const applyAll = ruled && $("#allRuled").checked;
   if (!original) (n.pagePapers ??= {})[id] = $("#pagePaper").selectedIndex;
+  if (ruled) {
+    const spacing = Number($("#lineSpacing").value);
+    if (applyAll) {
+      n.lineSpacing = spacing;
+      delete n.pageSpacing;
+    } else if (spacing !== lineSpacing(n, id)) {
+      (n.pageSpacing ??= {})[id] = spacing;
+    }
+  }
   const to = Number($("#pagePosition").value) - 1;
   if (to !== i) movePage(i, to, true);
   else { save(); drawRail(); }
-  if (!original && logical(n, page) === id) {
+  const active = logical(n, page);
+  if (!original && (active === id ||
+      (applyAll && (!n.src || active >= n.original) && !(n.pagePapers?.[active] ?? n.paper)))) {
     await background(base, n, page, null);
     refreshMap(true);
   }
@@ -1051,13 +1107,14 @@ async function persist(n) {
     status("儲存失敗，請匯出");
   }
 }
-function create(name, paper = 0, src = "", count = 1, source = "", diary = null) {
+function create(name, paper = 0, src = "", count = 1, source = "", diary = null, spacing = newLineSpacing) {
   let n = {
     space: target,
     dir: here,
     id: uid(),
     name,
     paper,
+    lineSpacing: spacing,
     src,
     source,
     external: !!source && !tree.has(source),
@@ -1080,6 +1137,7 @@ $("#add").onclick = async () => {
     "開始書寫",
   );
   fillCovers(4 + (notes.length % illustrated.length));
+  spacingControl($("#paper"), newLineSpacing);
   $("#firstDate").value = localDay();
   $("#template").onchange = () => {
     $("#diaryOptions").hidden = $("#firstDate").disabled = $("#template").value !== "diary";
@@ -1088,7 +1146,8 @@ $("#add").onclick = async () => {
   const diary = $("#template").value === "diary"
     ? { format: $("#dateStyle").value, days: { [$("#firstDate").value]: { pages: [0] } } }
     : null;
-  create($("#name").value.trim() || "未命名", $("#paper").selectedIndex, "", 1, "", diary);
+  create($("#name").value.trim() || "未命名", $("#paper").selectedIndex, "", 1, "", diary,
+    Number($("#lineSpacing").value));
 };
 // Dates are local calendar days, never UTC instants. The index links to
 // logical page IDs, so moving a thumbnail does not change the destination.
@@ -1441,8 +1500,9 @@ async function background(canvas, n, p, doc, limit = 2200) {
     if (paper === 2) return;
     ctx.fillStyle = "#dce5ec";
     const start = day ? 296 : 80;
-    for (let i = start; i < 2262; i += paper ? 48 : 72) {
-      ctx.fillRect(0, i, 1600, 2);
+    const gap = paper ? 48 : 72 * lineSpacing(n, logical(n, p)) / 100;
+    for (let i = start; i < 2262; i += gap) {
+      ctx.fillRect(0, Math.round(i), 1600, 2);
     }
     if (paper) for (let x = 80; x < 1600; x += 48)
       ctx.fillRect(x, day ? start : 0, 2, 2262);
@@ -1826,6 +1886,7 @@ async function linkSelection() {
       id: uid(),
       name: title,
       paper: owner.src ? 0 : owner.paper,
+      lineSpacing: owner.lineSpacing ?? newLineSpacing,
       src: "",
       source: "",
       external: false,
@@ -3513,7 +3574,8 @@ async function overlay(n, raw) {
     for (const key of order) doc.addPage(key < n.original ? sheets[key] : [595, 842]);
   }
   for (let i = 0; i < n.pages.length; i++) {
-    if (!n.pages[i].length) continue;
+    const ruledInsert = order[i] >= n.original && (n.pagePapers?.[order[i]] ?? n.paper ?? 2) !== 2;
+    if (!n.pages[i].length && !ruledInsert) continue;
     let pg = doc.getPage(i);
     let box = pg.getCropBox(),
       rot = (pg.getRotation().angle + 360) % 360;
@@ -3522,6 +3584,7 @@ async function overlay(n, raw) {
     let canvas = document.createElement("canvas");
     canvas.width = Math.round((2200 * w) / Math.max(w, h));
     canvas.height = Math.round((2200 * h) / Math.max(w, h));
+    if (ruledInsert) await background(canvas, n, i, null);
     let ctx = canvas.getContext("2d");
     for (let s of n.pages[i]) draw(ctx, s);
     let layer = await doc.embedPng(canvas.toDataURL());
