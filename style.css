@@ -1712,9 +1712,8 @@ body:has(#home:not([hidden])) #state:before {
 #miniMap {
   position: absolute;
   z-index: 4;
-  right: 22px;
-  border-radius: 5px;
-  background: white;
+  border-radius: 9px;
+  background: var(--surface);
   box-shadow: 0 0 0 4px #ffffffed, 0 3px 18px #1b395445;
   overflow: hidden;
   touch-action: none;
@@ -1722,6 +1721,14 @@ body:has(#home:not([hidden])) #state:before {
   opacity: .9;
   transition: opacity .16s;
 }
+#mapHandle {
+  width:100%; min-height:34px; padding:0; border:0;
+  border-radius:0; color:var(--blue); cursor:grab; touch-action:none;
+}
+#mapHandle svg { width:25px; height:25px; pointer-events:none }
+#mapHandle:active { cursor:grabbing; background:var(--soft) }
+#mapHandle:focus-visible { outline-offset:-3px }
+#mapPreview { position:relative; overflow:hidden; background:white }
 #mapWindow {
   position: absolute;
   border: 2px solid #067b69;
@@ -1902,7 +1909,6 @@ footer { white-space: nowrap; }
 }
 .monthBook #bar #linkSelection span { width: 2em; white-space: normal; line-height: 1.15; }
 .monthBook #bar #lassoHint { display: none; }
-.monthBook #miniMap { right: calc(var(--navSpace) + 12px); }
 @media (max-height: 769px) {
   .monthBook #bar .quick:nth-of-type(n+11) { display: none; }
 }

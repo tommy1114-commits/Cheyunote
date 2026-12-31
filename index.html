@@ -5,7 +5,7 @@
     content="width=device-width,initial-scale=1"
   /><title>Cheyunote · 手寫筆記</title>
   <script>if (localStorage.cheyuTheme === "dark") document.documentElement.dataset.theme = "dark"</script>
-  <link rel="stylesheet" href="style.css?v=6.0" />
+  <link rel="stylesheet" href="style.css?v=6.2" />
   <meta name="apple-mobile-web-app-title" content="Cheyunote" />
   <link rel="apple-touch-icon" sizes="167x167" href="icons/cheyu-167.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="icons/cheyu-180.png" />
@@ -103,8 +103,11 @@
       </div>
     </div>
     <div id="miniMap" role="group" aria-label="迷你導航地圖" hidden>
-      <canvas id="mapPaper" aria-hidden="true"></canvas>
-      <div id="mapWindow"></div>
+      <button id="mapHandle" title="拖曳移動地圖，點一下換邊" aria-label="拖曳移動地圖，點一下換邊"><i data-lucide="grip-horizontal"></i></button>
+      <div id="mapPreview">
+        <canvas id="mapPaper" aria-hidden="true"></canvas>
+        <div id="mapWindow"></div>
+      </div>
     </div>
     <div id="quarters" role="group" aria-label="快速定位" hidden></div>
     <footer></footer>
@@ -154,7 +157,7 @@
     <div id="holidayList"></div>
   </dialog>
   <script src="vendor/lucide.min.js"></script>
-  <script type="module" src="app.js?v=6.1"></script>
+  <script type="module" src="app.js?v=6.2"></script>
 </html>
 
 

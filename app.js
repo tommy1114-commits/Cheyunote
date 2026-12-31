@@ -2337,6 +2337,34 @@ const quarters = $("#quarters");
 // The minimap shares the rendered paper and ink; scrolling only moves its frame.
 const miniMap = $("#miniMap"), mapPaper = $("#mapPaper"), mapWindow = $("#mapWindow");
 let mapEnabled = localStorage.cheyuMap !== "off", mapFrame = 0, mapDirty = true, mapDrag = null;
+// Fractions of the available travel keep the map on screen after rotation.
+const mapHandle = $("#mapHandle");
+let mapPosition = { x: 1, y: 0 };
+try {
+  const saved = JSON.parse(localStorage.getItem("cheyuMapPosition"));
+  if (saved && [saved.x, saved.y].every(v => Number.isFinite(v) && v >= 0 && v <= 1))
+    mapPosition = saved;
+} catch {}
+function placeMap() {
+  const bounds = desk.getBoundingClientRect();
+  const dx = Math.max(0, desk.clientWidth - miniMap.offsetWidth - 24);
+  const dy = Math.max(0, deskBottom(bounds) - bounds.top - miniMap.offsetHeight - 24);
+  miniMap.style.left = Math.round(desk.offsetLeft + 12 + mapPosition.x * dx) + "px";
+  miniMap.style.top = Math.round(desk.offsetTop + 12 + mapPosition.y * dy) + "px";
+  return { dx, dy };
+}
+function saveMapPosition() {
+  try { localStorage.setItem("cheyuMapPosition", JSON.stringify(mapPosition)); } catch {}
+}
+function flipMap() {
+  mapPosition.x = mapPosition.x >= .5 ? 0 : 1;
+  placeMap();
+  saveMapPosition();
+}
+mapHandle.onclick = e => {
+  // Pointer taps are handled on release. Allow keyboard and assistive clicks.
+  if (!e.detail && !e.pointerType && !stroke && !mapDrag) flipMap();
+};
 // Treat the brief lifts between strokes as a single writing session.
 const mapIdleMs = 900;
 let mapIdleTimer;
@@ -2385,7 +2413,6 @@ function updateMap() {
   if (toggle) toggle.setAttribute("aria-pressed", "true");
   const size = Math.min(112, desk.clientWidth * .21, desk.clientHeight * .22 * base.width / base.height);
   miniMap.style.width = size + "px";
-  miniMap.style.top = desk.offsetTop + 22 + "px";
   if (mapDirty && !stroke) {
     const scale = Math.min(256 / base.width, 360 / base.height);
     mapPaper.width = Math.max(1, Math.round(base.width * scale));
@@ -2396,6 +2423,7 @@ function updateMap() {
     ctx.drawImage(ink, 0, 0, mapPaper.width, mapPaper.height);
     mapDirty = false;
   }
+  placeMap();
   Object.assign(mapWindow.style, {
     left: (u - w / 2) * 100 + "%", top: (v - h / 2) * 100 + "%",
     width: w * 100 + "%", height: h * 100 + "%",
@@ -2407,6 +2435,16 @@ function mapPoint(e) {
 }
 function navigateMap(e) {
   if (!mapDrag || mapDrag.id !== e.pointerId || stroke || loading) return;
+  if (mapDrag.handle) {
+    const x = e.clientX - mapDrag.startX, y = e.clientY - mapDrag.startY;
+    if (!mapDrag.moved && Math.hypot(x, y) < 5) return;
+    mapDrag.moved = true;
+    const { dx, dy, origin } = mapDrag;
+    if (dx) mapPosition.x = Math.max(0, Math.min(1, origin.x + x / dx));
+    if (dy) mapPosition.y = Math.max(0, Math.min(1, origin.y + y / dy));
+    placeMap();
+    return;
+  }
   const p = mapPoint(e), { w, h } = visibleArea();
   const u = Math.min(1 - w / 2, Math.max(w / 2, p.u - mapDrag.du));
   const v = Math.min(1 - h / 2, Math.max(h / 2, p.v - mapDrag.dv));
@@ -2427,6 +2465,11 @@ miniMap.onpointerdown = e => {
   e.preventDefault();
   resetTouch();
   miniMap.setPointerCapture(e.pointerId);
+  if (mapHandle.contains(e.target)) {
+    mapDrag = { handle: true, id: e.pointerId, startX: e.clientX, startY: e.clientY,
+      origin: { ...mapPosition }, ...placeMap() };
+    return;
+  }
   const p = mapPoint(e), a = visibleArea();
   const inside = e.target === mapWindow;
   mapDrag = { id: e.pointerId, du: inside ? p.u - a.u : 0, dv: inside ? p.v - a.v : 0 };
@@ -2436,6 +2479,12 @@ miniMap.onpointermove = navigateMap;
 miniMap.onpointerup = miniMap.onpointercancel = miniMap.onlostpointercapture = e => {
   if (mapDrag?.id !== e.pointerId) return;
   if (e.type === "pointerup") navigateMap(e);
+  if (mapDrag.handle) {
+    if (mapDrag.moved) saveMapPosition();
+    else if (e.type === "pointerup" && !stroke) flipMap();
+    mapDrag = null;
+    return;
+  }
   mapDrag = null;
   rememberView();
 };
