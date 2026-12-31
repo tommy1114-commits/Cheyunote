@@ -1580,6 +1580,8 @@ async function openNote(n, place = {}) {
   const reusePDF = current === n ? pdf : null;
   if (current !== n) notebookLayout(!!n.calendarYear);
   current = n;
+  loadPens(n.id);
+  if (place.tool != null) tool = place.tool;
   backLabel();
   const indexOnOpen = n.diary && place.page == null;
   const latest = indexOnOpen && n.diary.days[Object.keys(n.diary.days).sort().at(-1)];
@@ -1618,7 +1620,6 @@ $("#back").onclick = () => {
     let place = trail.pop(),
       parent = activeTarget(place.id);
     if (parent) {
-      tool = place.tool;
       openNote(parent, { ...place, page: position(parent, place.page) });
       return;
     }
@@ -1697,8 +1698,32 @@ const cache = document.createElement("canvas");
 let ink = $("#ink"),
   base = $("#base"),
   tool = 0,
-  colors = ["#192c43", "#ffda29"],
-  sizes = [3, 24];
+  colors, sizes;
+const maxWidths = [14, 60];
+// These are device preferences. Changing a pen must not mark the note edited.
+function loadPens(id) {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem("cheyuPens:" + id)); }
+  catch { /* A missing or invalid preference uses the defaults. */ }
+  tool = saved?.tool === 1 ? 1 : 0;
+  colors = ["#192c43", "#ffda29"].map((fallback, i) => {
+    const color = saved?.colors?.[i];
+    return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
+  });
+  sizes = [3, 24].map((fallback, i) => {
+    const size = saved?.sizes?.[i];
+    return Number.isInteger(size) && size >= 1 && size <= maxWidths[i] ? size : fallback;
+  });
+}
+function savePens() {
+  if (!current || current.paused || tool > 1) return;
+  try {
+    localStorage.setItem("cheyuPens:" + current.id, JSON.stringify({ tool, colors, sizes }));
+  } catch {
+    // Drawing still works when browser storage is full.
+    status("筆設定未能儲存");
+  }
+}
 document.addEventListener("keydown", (e) => {
   if (
     !current ||
@@ -1837,7 +1862,6 @@ function follow(link) {
   });
   if (trail.length > 25) trail.shift();
   flushInk();
-  tool = 0;
   openNote(dest, { page: position(dest, link.page) });
 }
 // Internal clipboard holds only a snapshot of ink, never an entire notebook.
@@ -2902,6 +2926,7 @@ function chooseColor(color) {
       editSelection((s) => ({ ...s, color }));
   } else {
     colors[tool] = color;
+    savePens();
     updateColorButton();
   }
   $("#inkColor")?.focus({ preventScroll: true });
@@ -2951,6 +2976,40 @@ document.addEventListener("keydown", (e) => {
 });
 window.addEventListener("resize", closePalette);
 $("#bar").addEventListener("scroll", closePalette);
+// draw() uses 800 units across the page. Manual PDF export uses half the
+// backing canvas width in points, regardless of the current display zoom.
+function pdfSize(canvas) {
+  return [canvas.width / 2, canvas.height / 2];
+}
+function penWidthControl(bar) {
+  const pen = tool;
+  const holder = document.createElement("div");
+  holder.className = current.calendarYear ? "penWidth verticalSize" : "penWidth";
+  const range = document.createElement("input");
+  range.type = "range";
+  range.id = "penWidth";
+  range.min = 1;
+  range.max = maxWidths[pen];
+  range.value = sizes[pen];
+  range.setAttribute("aria-label", "粗細");
+  const label = document.createElement("output");
+  label.id = "penWidthValue";
+  label.htmlFor.add(range.id);
+  holder.title = "匯出 PDF 的基準筆寬，筆尖壓力會影響實際筆跡";
+  function displayWidth() {
+    const mm = sizes[pen] * pdfSize(ink)[0] / 800 * 25.4 / 72;
+    label.value = mm.toFixed(2) + " mm";
+    range.setAttribute("aria-valuetext", label.value);
+  }
+  range.oninput = () => {
+    sizes[pen] = range.valueAsNumber;
+    displayWidth();
+    savePens();
+  };
+  displayWidth();
+  holder.append(label, range);
+  bar.append(holder);
+}
 function toolbar() {
   closePalette();
   let bar = $("#bar"),
@@ -2965,6 +3024,7 @@ function toolbar() {
       () => {
         clearLasso();
         tool = i;
+        savePens();
         toolbar();
       },
       tool === i,
@@ -2993,21 +3053,7 @@ function toolbar() {
     b.append(document.createElement("i"));
     updateColorButton();
   }
-  if (tool < 2) {
-    let range = document.createElement("input");
-    range.type = "range";
-    range.min = 1;
-    range.max = tool ? 60 : 14;
-    range.value = sizes[tool];
-    range.setAttribute("aria-label", "粗細");
-    range.oninput = () => (sizes[tool] = +range.value);
-    if (current.calendarYear) {
-      const holder = document.createElement("div");
-      holder.className = "verticalSize";
-      holder.append(range);
-      bar.append(holder);
-    } else bar.append(range);
-  }
+  if (tool < 2) penWidthControl(bar);
   button(bar, "undo-2", "復原", () => restore(false)).id = "undo";
   button(bar, "redo-2", "重做／還原擦除", () => restore(true)).id = "redo";
   bar.prepend($("#undo"), $("#redo"));
@@ -3137,7 +3183,7 @@ async function renderPDF(n, doc) {
     let ctx = c.getContext("2d");
     ctx.globalCompositeOperation = "multiply";
     n.pages[i].forEach((s) => draw(ctx, s));
-    let format = [c.width / 2, c.height / 2],
+    let format = pdfSize(c),
       orientation = c.width > c.height ? "l" : "p";
     if (!out) out = new jspdf.jsPDF({ unit: "pt", format, orientation });
     else out.addPage(format, orientation);

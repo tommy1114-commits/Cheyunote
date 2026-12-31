@@ -1850,17 +1850,49 @@ footer { white-space: nowrap; }
 }
 .monthBook #bar #inkColor { gap: 3px; }
 .monthBook #bar #inkColor:after { transform: rotate(-45deg); }
+#bar .penWidth {
+  position: relative;
+  height: 44px;
+  display: flex;
+  align-items: center;
+}
+#penWidthValue {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 12px;
+  line-height: 15px;
+  font-weight: 600;
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#bar .penWidth:not(.verticalSize) input {
+  height: 44px;
+  min-width: 58px;
+  padding-top: 14px;
+  margin: 0;
+}
 .monthBook #bar .verticalSize {
-  height: 82px;
+  height: 101px;
   width: 44px;
-  display: grid;
-  place-items: center;
+}
+.monthBook #penWidthValue {
+  white-space: normal;
+  width: 44px;
+  text-align: center;
+  line-height: 12px;
 }
 .monthBook #bar .verticalSize input {
+  position: absolute;
+  top: 63px;
+  left: 50%;
   width: 76px;
   height: 44px;
   margin: 0;
-  transform: translateX(-16px) rotate(-90deg);
+  transform: translate(-50%, -50%) rotate(-90deg);
 }
 .monthBook #bar #linkSelection, .monthBook #bar #copyInk {
   flex-direction: column;
@@ -1871,10 +1903,10 @@ footer { white-space: nowrap; }
 .monthBook #bar #linkSelection span { width: 2em; white-space: normal; line-height: 1.15; }
 .monthBook #bar #lassoHint { display: none; }
 .monthBook #miniMap { right: calc(var(--navSpace) + 12px); }
-@media (max-height: 749px) {
+@media (max-height: 769px) {
   .monthBook #bar .quick:nth-of-type(n+11) { display: none; }
 }
-@media (max-height: 665px) {
+@media (max-height: 679px) {
   .monthBook #bar .quick { display: none; }
 }
 @media (min-aspect-ratio: 5/4) and (min-width: 740px) {
