@@ -890,7 +890,7 @@ function showMode(mode) {
   favorites = mode === "fav";
   if (mode === "all") here = target;
   $("#search").value = "";
-  document.body.classList.remove("drawer");
+  setDrawer(false);
   library();
 }
 $("#recent").onclick = () => showMode("recent");
@@ -915,13 +915,30 @@ function view(list) {
 $("#grid").onclick = () => view(false);
 $("#list").onclick = () => view(true);
 view(localStorage.cheyuView === "list");
-$("#drawer").onclick = () => {
-  document.body.classList.toggle("drawer");
-  if (document.body.classList.contains("drawer")) $("#all").focus();
+function renderTheme() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  const toggle = $("#theme");
+  toggle.title = dark ? "切換淺色模式" : "切換深色模式";
+  toggle.setAttribute("aria-label", toggle.title);
+  toggle.innerHTML = dark ? '<i data-lucide="sun"></i>' : '<i data-lucide="moon"></i>';
+}
+renderTheme();
+$("#theme").onclick = () => {
+  const root = document.documentElement;
+  root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+  localStorage.cheyuTheme = root.dataset.theme;
+  renderTheme();
+  icons();
 };
+function setDrawer(open) {
+  document.body.classList.toggle("drawer", open);
+  $("#drawer").setAttribute("aria-expanded", String(open));
+  if (open) $("#all").focus();
+}
+$("#drawer").onclick = () => setDrawer(!document.body.classList.contains("drawer"));
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && document.body.classList.contains("drawer")) {
-    document.body.classList.remove("drawer");
+    setDrawer(false);
     $("#drawer").focus();
   }
 });
@@ -930,7 +947,7 @@ $("#library").addEventListener(
   (e) => {
     if (document.body.classList.contains("drawer")) {
       e.stopPropagation();
-      document.body.classList.remove("drawer");
+      setDrawer(false);
     }
   },
   true,
@@ -978,6 +995,21 @@ function sidebar() {
       );
 }
 
+// Keep the cover IDs used in saved documents and the cover picker.
+function shelfArt(c, n) {
+  const k = Number(n.color) % names.length;
+  const design = illustrated[k - 4];
+  c.className = "cover";
+  if (n.src) {
+    c.classList.add("paper");
+    preview(c, n, 0, null);
+  } else if (design) {
+    c.innerHTML = '<svg aria-hidden="true" viewBox="-76 -70 152 140" fill="none" stroke="#192e47" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">' + design[3] + '</svg>';
+  } else {
+    art(c, n);
+  }
+  return design?.[2] || ["#b8edda", "#baddff", "#becdff", "#ded2ff"][k] || "#baddff";
+}
 function library() {
   sidebar();
   let times = visited();
@@ -1018,35 +1050,45 @@ function library() {
     el.textContent = notes.length
       ? "沒有符合的筆記"
       : "按「新增筆記」開始書寫，或匯入 PDF 和圖片。";
-  for (let n of list) {
+  $("#total").textContent = list.length + " 本";
+  for (let [index, n] of list.entries()) {
     let a = document.createElement("article");
     el.append(a);
     let b = button(a, "", n.name, () => openNote(n));
     b.className = "book";
     let c = document.createElement("div");
-    if (n.src) {
-      c.className = "cover paper";
-      preview(c, n, 0, null);
-    } else art(c, n);
+    b.style.setProperty("--tint", shelfArt(c, n));
+    const kind = document.createElement("span");
+    kind.className = "kind";
+    kind.textContent = String(index + 1).padStart(2, "0") + "　" +
+      (n.calendarYear ? "CALENDAR" : n.diary ? "DIARY" : n.src ? "FILE" : "NOTEBOOK");
     let label = document.createElement("span");
     label.className = "bookName";
     label.textContent = n.name;
     if (n.star)
-      label.insertAdjacentHTML("beforeend", '<i data-lucide="star"></i>');
-    b.append(c, label);
+      label.insertAdjacentHTML("afterbegin", '<i data-lucide="star"></i>');
+    const info = document.createElement("span");
+    info.className = "bookInfo";
+    info.textContent = n.calendarYear ? n.calendarYear + " 年月曆" :
+      n.diary ? "日記本 · " + Object.keys(n.diary.days).length + " 天" :
+      (n.src ? "匯入文件" : ["橫線", "方格", "空白"][n.paper] || "筆記") + " · " + n.pages.length + " 頁";
+    b.append(c, kind, label, info);
     let s = document.createElement("small");
-    s.textContent =
-      (n.calendarYear ? n.calendarYear + " 月曆本" :
-       n.diary ? "日記 · " + Object.keys(n.diary.days).length + " 天" : n.pages.length + " 頁") +
-      " · " + new Date(n.time).toLocaleDateString("zh-TW");
+    s.textContent = "更新於 " + new Date(n.time).toLocaleDateString("zh-TW");
+    const open = document.createElement("span");
+    open.className = "openBook";
+    open.innerHTML = '開啟筆記<i data-lucide="arrow-up-right"></i>';
+    s.append(open);
     b.append(s);
     actions(a, n, tree.get(n.source));
   }
   if (!el.children.length) {
     let empty = document.createElement("div");
     empty.className = "empty";
-    empty.innerHTML = '<i data-lucide="notebook-pen"></i>';
+    empty.innerHTML = '<div class="welcomeArt"></div>';
+    shelfArt(empty.firstChild, { color: 7 });
     empty.append(el.textContent);
+    if (!notes.length) button(empty, "plus", "新增筆記", () => $("#add").click(), false, "新增筆記").className = "primary";
     el.replaceChildren(empty);
   }
   icons();
@@ -1575,7 +1617,7 @@ async function openNote(n, place = {}) {
   let log = visited();
   log[n.id] = Date.now();
   localStorage.setItem("cheyuRecent5", JSON.stringify(log));
-  document.body.classList.remove("drawer");
+  setDrawer(false);
 
   const reusePDF = current === n ? pdf : null;
   if (current !== n) notebookLayout(!!n.calendarYear);
@@ -3290,7 +3332,7 @@ async function mutate(fn) {
 }
 async function makeFolder() {
   if (!available()) return;
-  document.body.classList.remove("drawer");
+  setDrawer(false);
   let parent = here;
   if (
     !(await modal(
@@ -4301,4 +4343,5 @@ if (returned) {
   $("#pick").disabled = true;
   await finishAuth();
 } else if (settings()) wake();
+
 

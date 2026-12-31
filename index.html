@@ -4,16 +4,18 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>Cheyunote · 手寫筆記</title>
-  <link rel="stylesheet" href="style.css?v=5.11" />
+  <script>if (localStorage.cheyuTheme === "dark") document.documentElement.dataset.theme = "dark"</script>
+  <link rel="stylesheet" href="style.css?v=6.0" />
   <meta name="apple-mobile-web-app-title" content="Cheyunote" />
   <link rel="apple-touch-icon" sizes="167x167" href="icons/cheyu-167.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="icons/cheyu-180.png" />
   <link rel="icon" type="image/png" sizes="32x32" href="icons/cheyu-32.png" />
   <link rel="manifest" href="manifest.webmanifest" />
   <header>
-    <button id="drawer" aria-label="開啟筆記庫選單">
+    <button id="drawer" aria-controls="sidebar" aria-expanded="false" aria-label="筆記庫選單">
       <i data-lucide="menu"></i>
     </button>
+    <span id="brand"><i data-lucide="pen-line"></i>Cheyunote</span>
     <button id="back" hidden aria-label="回筆記庫">
       <i data-lucide="chevron-left"></i><span id="returnLabel"></span>
     </button>
@@ -24,6 +26,7 @@
     <button id="export" title="匯出 PDF" aria-label="匯出 PDF">
       <i data-lucide="share"></i>
     </button>
+    <button id="theme" aria-label="切換深色模式"></button>
     <button id="cloud" title="Google Drive 設定" aria-label="Google Drive">
       <i data-lucide="settings"></i>
     </button>
@@ -68,6 +71,7 @@
         aria-label="搜尋筆記"
       />
       <section class="display">
+        <span id="total"></span>
         <select id="sort" aria-label="排序">
           <option>最近修改</option>
           <option>名稱</option>
@@ -150,5 +154,7 @@
     <div id="holidayList"></div>
   </dialog>
   <script src="vendor/lucide.min.js"></script>
-  <script type="module" src="app.js?v=5.11"></script>
+  <script type="module" src="app.js?v=6.0"></script>
 </html>
+
+
