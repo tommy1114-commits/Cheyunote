@@ -1741,26 +1741,28 @@ let ink = $("#ink"),
   base = $("#base"),
   tool = 0,
   colors, sizes;
-const maxWidths = [14, 60];
+const maxWidths = [14, 60, 56];
+let lastPen = 0;
 // These are device preferences. Changing a pen must not mark the note edited.
 function loadPens(id) {
   let saved;
   try { saved = JSON.parse(localStorage.getItem("cheyuPens:" + id)); }
   catch { /* A missing or invalid preference uses the defaults. */ }
-  tool = saved?.tool === 1 ? 1 : 0;
+  tool = lastPen = saved?.tool === 1 ? 1 : 0;
   colors = ["#192c43", "#ffda29"].map((fallback, i) => {
     const color = saved?.colors?.[i];
     return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
   });
-  sizes = [3, 24].map((fallback, i) => {
+  sizes = [3, 24, 8].map((fallback, i) => {
     const size = saved?.sizes?.[i];
     return Number.isInteger(size) && size >= 1 && size <= maxWidths[i] ? size : fallback;
   });
 }
 function savePens() {
-  if (!current || current.paused || tool > 1) return;
+  if (!current || current.paused || tool > 2) return;
+  if (tool < 2) lastPen = tool;
   try {
-    localStorage.setItem("cheyuPens:" + current.id, JSON.stringify({ tool, colors, sizes }));
+    localStorage.setItem("cheyuPens:" + current.id, JSON.stringify({ tool: lastPen, colors, sizes }));
   } catch {
     // Drawing still works when browser storage is full.
     status("筆設定未能儲存");
@@ -2835,21 +2837,53 @@ function paint() {
   else lines().forEach((s) => draw(ctx, s));
   if (stroke && tool < 2) draw(ctx, stroke);
 }
+const eraserRing = $("#eraserRing");
+function showEraser(x, y) {
+  eraserRing.setAttribute("cx", x);
+  eraserRing.setAttribute("cy", y);
+  eraserRing.setAttribute("r", sizes[2] / 2);
+}
+function hideEraser() {
+  eraserRing.setAttribute("r", 0);
+}
+// Test the round-ended segments used by draw(), including pressure. A fine
+// eraser must still hit the space between two widely spaced pen samples.
+function eraserHits(s, x, y, radius) {
+  for (let i = 0; i < s.pts.length; i++) {
+    const [a, b] = s.pts[i ? i - 1 : 0];
+    const [c, d, pressure = 1] = s.pts[i];
+    const reach = radius + s.width * (s.high ? 1 : pressure) / 2;
+    if (x < Math.min(a, c) - reach || x > Math.max(a, c) + reach ||
+        y < Math.min(b, d) - reach || y > Math.max(b, d) + reach) continue;
+    const dx = c - a, dy = d - b, len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.max(0, Math.min(1, ((x - a) * dx + (y - b) * dy) / len2)) : 0;
+    if ((x - a - t * dx) ** 2 + (y - b - t * dy) ** 2 <= reach ** 2) return true;
+  }
+  return false;
+}
 function move(e) {
+  if (!stroke && tool === 2 && e.pointerType !== "touch" && !loading && current) {
+    const r = ink.getBoundingClientRect(), scale = 800 / r.width;
+    showEraser((e.clientX - r.left) * scale, (e.clientY - r.top) * scale);
+    return;
+  }
   if (!stroke || stroke.pointer !== e.pointerId) return;
   if (tool === LASSO) return trackLasso(e);
   let start = stroke.pts.length,
     r = ink.getBoundingClientRect(),
     k = 800 / r.width;
   const samples = e.type === "pointermove" && e.getCoalescedEvents?.();
+  let erased = false;
+  if (tool === 2) showEraser((e.clientX - r.left) * k, (e.clientY - r.top) * k);
   for (let m of samples?.length ? samples : [e]) {
     let x = (m.clientX - r.left) * k,
       y = (m.clientY - r.top) * k;
     if (tool === 2) {
-      let i = lines().findLastIndex((s) =>
-        s.pts.some(([a, b]) => Math.hypot(x - a, y - b) < 14 + s.width / 2),
-      );
-      if (i >= 0) lines().splice(i, 1);
+      const i = lines().findLastIndex(s => eraserHits(s, x, y, stroke.width / 2));
+      if (i >= 0) {
+        lines().splice(i, 1);
+        erased = true;
+      }
     } else {
       const last = stroke.pts.at(-1);
       if (last && last[0] === x && last[1] === y) continue;
@@ -2863,7 +2897,7 @@ function move(e) {
   }
   // Opaque ink can be appended. Highlighter needs a single translucent path.
   if (tool === 0) draw(ink.getContext("2d"), stroke, start);
-  else paint();
+  else if (tool !== 2 || erased) paint();
 }
 let stylusTouch = null;
 function beginStroke(e, fromTouch = false) {
@@ -2917,8 +2951,10 @@ ink.onpointerdown = (e) => {
   beginStroke(e);
 };
 ink.onpointermove = move;
+ink.onpointerleave = hideEraser;
 function finishStroke(e) {
   if (!stroke || (e && stroke.pointer !== e.pointerId)) return;
+  if (tool === 2) hideEraser();
   mapIdleTimer = setTimeout(resetMapFade, mapIdleMs);
   if (mapDirty) refreshMap();
   stylusTouch = null;
@@ -3092,11 +3128,11 @@ function penWidthControl(bar) {
   range.min = 1;
   range.max = maxWidths[pen];
   range.value = sizes[pen];
-  range.setAttribute("aria-label", "粗細");
+  range.setAttribute("aria-label", pen === 2 ? "橡皮擦直徑" : "粗細");
   const label = document.createElement("output");
   label.id = "penWidthValue";
   label.htmlFor.add(range.id);
-  holder.title = "匯出 PDF 的基準筆寬，筆尖壓力會影響實際筆跡";
+  holder.title = pen === 2 ? "橡皮擦直徑，碰到筆跡會擦除整筆" : "匯出 PDF 的基準筆寬，筆尖壓力會影響實際筆跡";
   function displayWidth() {
     const mm = sizes[pen] * pdfSize(ink)[0] / 800 * 25.4 / 72;
     label.value = mm.toFixed(2) + " mm";
@@ -3112,6 +3148,7 @@ function penWidthControl(bar) {
   bar.append(holder);
 }
 function toolbar() {
+  hideEraser();
   closePalette();
   let bar = $("#bar"),
     foot = $("footer");
@@ -3154,7 +3191,7 @@ function toolbar() {
     b.append(document.createElement("i"));
     updateColorButton();
   }
-  if (tool < 2) penWidthControl(bar);
+  if (tool <= 2) penWidthControl(bar);
   button(bar, "undo-2", "復原", () => restore(false)).id = "undo";
   button(bar, "redo-2", "重做／還原擦除", () => restore(true)).id = "redo";
   bar.prepend($("#undo"), $("#redo"));
