@@ -2337,6 +2337,13 @@ const quarters = $("#quarters");
 // The minimap shares the rendered paper and ink; scrolling only moves its frame.
 const miniMap = $("#miniMap"), mapPaper = $("#mapPaper"), mapWindow = $("#mapWindow");
 let mapEnabled = localStorage.cheyuMap !== "off", mapFrame = 0, mapDirty = true, mapDrag = null;
+// Treat the brief lifts between strokes as a single writing session.
+const mapIdleMs = 900;
+let mapIdleTimer;
+function resetMapFade() {
+  clearTimeout(mapIdleTimer);
+  miniMap.classList.remove("writing");
+}
 function refreshMap(redraw = false) {
   if (redraw === true) mapDirty = true;
   if (!mapFrame) mapFrame = requestAnimationFrame(updateMap);
@@ -2469,7 +2476,7 @@ function rememberView() {
 }
 function leaveView() {
   miniMap.hidden = true;
-  miniMap.classList.remove("writing");
+  resetMapFade();
   mapDrag = null;
   rememberView();
   viewKey = viewMode = "";
@@ -2488,6 +2495,7 @@ function viewLabel() {
 function setView(mode, q = null) {
   quarters.hidden = true;
   if (!viewKey || stroke) return;
+  resetMapFade();
   if (viewMode === "write" && mode === "read") rememberView();
   clearQuarter();
   const { x, y, fit } = viewport();
@@ -2519,6 +2527,7 @@ new ResizeObserver(() => {
 }).observe($("#bar"));
 function viewButtons(foot) {
   const toggle = button(foot, "map", "迷你導航地圖", () => {
+    if (!stroke) resetMapFade();
     mapEnabled = miniMap.hidden;
     localStorage.cheyuMap = mapEnabled ? "on" : "off";
     toggle.setAttribute("aria-pressed", mapEnabled);
@@ -2820,9 +2829,10 @@ function beginStroke(e, fromTouch = false) {
   )
     return;
   if (stroke && e.pointerType !== "pen") return;
-  miniMap.classList.add("writing");
   if (!fromTouch) e.preventDefault();
   if (stroke) finishStroke();
+  clearTimeout(mapIdleTimer);
+  if (!miniMap.classList.contains("writing")) miniMap.classList.add("writing");
   const selection = window.getSelection();
   if (selection && !selection.isCollapsed) selection.removeAllRanges();
   resetTouch();
@@ -2860,7 +2870,7 @@ ink.onpointerdown = (e) => {
 ink.onpointermove = move;
 function finishStroke(e) {
   if (!stroke || (e && stroke.pointer !== e.pointerId)) return;
-  miniMap.classList.remove("writing");
+  mapIdleTimer = setTimeout(resetMapFade, mapIdleMs);
   if (mapDirty) refreshMap();
   stylusTouch = null;
   if (e?.type === "pointerup" && tool < 2) move(e);
